@@ -1,44 +1,52 @@
 package com.unscroll;
-import android.app.*;import android.content.*;import android.os.*;import android.provider.Settings;import android.graphics.Color;import android.widget.*;import java.util.*;
+import android.app.*;import android.content.*;import android.os.*;import android.provider.Settings;import android.widget.*;import java.util.*;
 public class MainActivity extends Activity {
  private java.util.List<AppCatalog.App> apps=new java.util.ArrayList<>(); private LinearLayout appList; private String search=""; private boolean enabledOnly; private Store store;private LinearLayout page;private final Handler handler=new Handler(Looper.getMainLooper());private String tab="today";
- private int statsDays=1; private ScrollView contentScroll;
- private final Runnable refresh=new Runnable(){public void run(){if(tab.equals("today")||tab.equals("setup")||tab.equals("stats")){int y=contentScroll==null?0:contentScroll.getScrollY();render();contentScroll.post(()->contentScroll.scrollTo(0,y));}handler.postDelayed(this,2000);}};
- @Override public void onCreate(Bundle state){super.onCreate(state);store=new Store(this);if(state!=null){tab=state.getString("tab","today");statsDays=state.getInt("statsDays",1);}else if(!store.prefs.getBoolean("setupFinished",false))tab="setup";}
- @Override protected void onSaveInstanceState(Bundle state){super.onSaveInstanceState(state);state.putString("tab",tab);state.putInt("statsDays",statsDays);}
+ private int statsDays=1; private ScrollView contentScroll; private Ui ui; private TextView appCount;
+ private final java.util.List<Runnable> liveUpdates=new ArrayList<>();
+ private boolean renderedConnected, renderedAuthorized; private String renderedDate;
+ private final Runnable refresh=new Runnable(){public void run(){
+  boolean serviceChanged=renderedConnected!=GuardService.connected;
+  boolean setupChanged=tab.equals("setup")&&renderedAuthorized!=accessibilityEnabled();
+  boolean dayChanged=!today().equals(renderedDate);
+  if(serviceChanged||setupChanged||dayChanged){int y=contentScroll==null?0:contentScroll.getScrollY();render();contentScroll.post(()->contentScroll.scrollTo(0,y));}
+  else for(Runnable update:liveUpdates)update.run();
+  handler.postDelayed(this,2000);
+ }};
+ @Override public void onCreate(Bundle state){super.onCreate(state);ui=new Ui(this);store=new Store(this);if(state!=null){tab=state.getString("tab","today");statsDays=state.getInt("statsDays",1);search=state.getString("search","");enabledOnly=state.getBoolean("enabledOnly",false);}else if(!store.prefs.getBoolean("setupFinished",false))tab="setup";}
+ @Override protected void onSaveInstanceState(Bundle state){super.onSaveInstanceState(state);state.putString("tab",tab);state.putInt("statsDays",statsDays);state.putString("search",search);state.putBoolean("enabledOnly",enabledOnly);}
  @Override protected void onResume(){super.onResume();apps=AppCatalog.load(this);render();handler.postDelayed(refresh,2000);}
  @Override protected void onPause(){handler.removeCallbacks(refresh);super.onPause();}
- private TextView text(String s,int size){TextView v=new TextView(this);v.setText(s);v.setTextSize(size);v.setTextColor(Color.rgb(25,70,51));v.setPadding(0,14,0,14);page.addView(v);return v;}
- private void button(String label,Runnable action){Button b=new Button(this);b.setText(label);page.addView(b);b.setOnClickListener(v->action.run());}
+ private TextView text(String s,int size){return ui.text(page,s,size);}
+ private void button(String label,Runnable action){ui.button(page,label,false,action);}
+ private void liveText(java.util.function.Supplier<String> value,int size){TextView view=text(value.get(),size);liveUpdates.add(()->{String next=value.get();if(!next.contentEquals(view.getText()))view.setText(next);});}
+ private String today(){return Store.recentDays(1,new Date()).get(0);}
+ private long todayTime(String p){return store.monitoredTime(p,Collections.singletonList(today()));}
+ private void go(String destination){((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(page.getWindowToken(),0);tab=destination;render();}
+ private void appHeading(AppCatalog.App app,LinearLayout parent){
+  LinearLayout row=new LinearLayout(this);row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+  ImageView icon=new ImageView(this);icon.setImageDrawable(app.icon);icon.setImportantForAccessibility(android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO);row.addView(icon,new LinearLayout.LayoutParams(dp(36),dp(36)));
+  TextView name=ui.text(row,app.name,20);name.setPadding(dp(12),dp(4),0,dp(4));name.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));parent.addView(row);
+ }
+ private void liveProgress(String p,boolean daily){
+  ProgressBar bar=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);bar.setMax(1000);ui.tint(bar);page.addView(bar);
+  Runnable update=()->{long used=daily?todayTime(p):store.prefs.getLong(p+"used",0);long limit=store.value(p,daily?"dailyStop":"stop",daily?60:20)*UsagePolicy.MINUTE;bar.setProgress((int)Math.min(1000,used*1000.0/Math.max(1,limit)));};update.run();liveUpdates.add(update);
+ }
  private void render(){
-  LinearLayout shell=new LinearLayout(this);shell.setOrientation(LinearLayout.VERTICAL);shell.setBackgroundColor(0xfff7f9f1);shell.setPadding(24,48,24,24);
-  ScrollView scroll=new ScrollView(this);contentScroll=scroll;page=new LinearLayout(this);page.setOrientation(LinearLayout.VERTICAL);scroll.addView(page);shell.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-  LinearLayout nav=new LinearLayout(this);for(String t:new String[]{"today","rules","stats","settings"}){Button b=new Button(this);b.setText(t.equals("today")?"今日":t.equals("rules")?"应用":t.equals("stats")?"统计":"设置");b.setSelected(tab.equals(t));nav.addView(b,new LinearLayout.LayoutParams(0,-2,1));b.setOnClickListener(v->{tab=t;render();});}shell.addView(nav);setContentView(shell); shell.setOnApplyWindowInsetsListener((view,insets)->{ view.setPadding(24,insets.getSystemWindowInsetTop()+24,24,insets.getSystemWindowInsetBottom()+16); return insets; }); shell.requestApplyInsets();
-  if(tab.equals("today")){text("unscroll",18);text("今天，给自己留一点空白。",28);text(GuardService.connected?"● 实时服务已连接 · 真机稳定性待验证":"○ 保护未运行，请到设置开启无障碍服务",15);
-   if(!GuardService.connected)button("快速开启保护",()->{tab="setup";render();});
-   String date=new java.text.SimpleDateFormat("yyyy-MM-dd",Locale.ROOT).format(new Date());
-   int count=0;
-   for(AppCatalog.App app:apps){
-    String p=app.packageName;
-    if(!store.enabled(p)||!app.controllable)continue;
-    count++;
-    text(app.name+" · 规则开启",22);
-    long ms=store.prefs.getLong(p+"today"+date,0);
-    text("今日总时长："+duration(ms),18);
-    text("本轮连续时长："+duration(store.prefs.getLong(p+"used",0)),18);
-    text("最近一轮连续："+duration(store.prefs.getLong(p+"lastSession",0)),14);
-    text(ruleSummary(p),14);
-    button("调整 "+app.name,()->edit(app));
-   }
-   if(count==0){text("还没有开启管控的应用",20);button("选择要管理的应用",()->{tab="rules";render();});}
-   text("统计只覆盖服务运行期间；分屏、小窗及后台恢复仍待验证。",13);
+  liveUpdates.clear();renderedConnected=GuardService.connected;renderedAuthorized=accessibilityEnabled();renderedDate=today();
+  LinearLayout shell=ui.column();shell.setBackgroundColor(ui.background);
+  ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);contentScroll=scroll;page=ui.column();page.setPadding(dp(20),dp(16),dp(20),dp(20));scroll.addView(page);shell.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+  LinearLayout nav=new LinearLayout(this);nav.setBackgroundColor(ui.surface);nav.setPadding(dp(8),dp(8),dp(8),dp(8));
+  for(String t:new String[]{"today","rules","stats","settings"}){Button b=new Button(this);String label=t.equals("today")?"今日":t.equals("rules")?"应用":t.equals("stats")?"统计":"设置";boolean selected=tab.equals(t);b.setText(selected?"• "+label:label);b.setTextSize(14);b.setAllCaps(false);b.setTextColor(selected?ui.accent:ui.muted);b.setBackground(ui.shape(selected?ui.soft:ui.surface,14));b.setSelected(selected);b.setContentDescription(label+(selected?"，当前页面":""));b.setMinHeight(dp(48));nav.addView(b,new LinearLayout.LayoutParams(0,-2,1));b.setOnClickListener(v->go(t));}
+  shell.addView(nav);setContentView(shell);shell.setOnApplyWindowInsetsListener((view,insets)->{view.setPadding(insets.getSystemWindowInsetLeft(),insets.getSystemWindowInsetTop(),insets.getSystemWindowInsetRight(),insets.getSystemWindowInsetBottom());return insets;});shell.requestApplyInsets();
+  if(tab.equals("today")){renderToday();
   }else if(tab.equals("rules")){
-   text("为每个应用，设定自己的边界。",26);
-   button("快速开启 · 检查完成状态",()->{tab="setup";render();});
-   text("当前用户空间有桌面入口的应用 · "+apps.size()+" 个",14);
+   text("应用边界",28);text("为常用应用，留出适合自己的节奏。",15);
+   if(!GuardService.connected)button("服务未连接 · 去开启",()->go("setup"));
+   appCount=text("",14);
    EditText searchBox=new EditText(this);
-   searchBox.setSingleLine(true);searchBox.setHint("搜索应用名称或包名");searchBox.setText(search);page.addView(searchBox);
-   Switch filter=new Switch(this);filter.setText("只看已开启管控");filter.setChecked(enabledOnly);page.addView(filter);
+   searchBox.setSingleLine(true);searchBox.setHint("搜索应用名称或包名");searchBox.setContentDescription("搜索应用名称或包名");searchBox.setText(search);searchBox.setTextColor(ui.ink);searchBox.setHintTextColor(ui.muted);searchBox.setMinHeight(dp(52));searchBox.setPadding(dp(16),dp(8),dp(16),dp(8));searchBox.setBackground(ui.shape(ui.surface,14));page.addView(searchBox);
+   Switch filter=new Switch(this);filter.setText("只看已开启管控");filter.setTextColor(ui.ink);filter.setMinHeight(dp(56));filter.setChecked(enabledOnly);page.addView(filter);
    button("刷新应用列表",()->{apps=AppCatalog.load(this);render();});
    appList=new LinearLayout(this);appList.setOrientation(LinearLayout.VERTICAL);page.addView(appList);
    searchBox.addTextChangedListener(new android.text.TextWatcher(){
@@ -50,14 +58,40 @@ public class MainActivity extends Activity {
    renderApps();
   }else if(tab.equals("setup")){renderSetup();
   }else if(tab.equals("stats")){renderStats();
-  }  else{ text("设备与权限",28);text(Build.MANUFACTURER+" "+Build.MODEL+" / Android "+Build.VERSION.RELEASE,16);
+  }  else{ text("设置",28);text("让保护按你的方式运行。",15);LinearLayout root=page;page=ui.card(root);text("服务与权限",20);text(GuardService.connected?"实时服务已连接":"实时服务未连接",16);
    button("快速开启引导",()->{tab="setup";render();});
-   text("实时服务："+(GuardService.connected?"已连接":"未连接"),16);
    text("当前提醒、中断与统计不依赖使用情况访问，无需额外授权。",14);
    button("开启实时提醒与中断",this::explainAccessibility);
    button("应用系统设置 / 后台与电池",this::openAppSettings);
-   text("ColorOS：请在应用系统设置检查后台活动和电池限制；具体菜单依实际版本。先用 1 分钟提醒 / 2 分钟中断测试，确认后再配置正式阈值。",15);text(store.prefs.getString("lockResult","系统锁屏：尚未测试"),14);text(store.prefs.getString("error",""),14);
+   page=root;page=ui.card(root);text("设备与运行检查",20);text(Build.MANUFACTURER+" "+Build.MODEL+" / Android "+Build.VERSION.RELEASE,14);
+   text("ColorOS：请在应用系统设置检查后台活动和电池限制；具体菜单依实际版本。先用 1 分钟提醒 / 2 分钟中断测试，确认后再配置正式阈值。",15);text(store.prefs.getString("lockResult","系统锁屏：尚未测试"),14);String error=store.prefs.getString("error","");if(!error.isEmpty())text(error,14);page=root;
+   text("隐私与数据",20);text("规则与监测记录保存在本机；仅识别当前应用包名，不读取聊天、页面文字或截图。",14);
   }
+ }
+ private void renderToday(){
+  text("UNSCROLL  /  "+new java.text.SimpleDateFormat("M月d日 EEEE",Locale.CHINA).format(new Date()),13);
+  text("今天，留一点空白。",28);
+  LinearLayout root=page;page=ui.card(root);page.setBackground(ui.shape(ui.soft,22));
+  text(GuardService.connected?"● 实时服务已连接":"○ 保护尚未运行",18);
+  text(GuardService.connected?"已为 "+enabledApps().size()+" 个应用开启规则。":"开启无障碍服务后，提醒与休息规则才会生效。",14);
+  if(!GuardService.connected)ui.button(page,"快速开启保护",true,()->go("setup"));
+  page=root;page=ui.card(root);text("今日监测总时长",14);
+  liveText(()->{long total=0;for(AppCatalog.App app:enabledApps())total+=todayTime(app.packageName);return duration(total);},32);
+  text("仅包含已开启规则应用的本地监测记录",13);page=root;
+  text("我的应用",22);
+  if(enabledApps().isEmpty()){
+   page=ui.card(root);text("从一个应用开始",22);text("选一个你想少刷一会儿的应用，设定提醒和休息时间。",15);ui.button(page,"选择应用",true,()->go("rules"));page=root;
+  }
+  for(AppCatalog.App app:enabledApps()){
+   String p=app.packageName;page=ui.card(root);appHeading(app,page);
+   liveText(()->"今日累计  "+duration(todayTime(p)),22);
+   if(store.daily(p)){liveProgress(p,true);liveText(()->{long left=store.value(p,"dailyStop",60)*UsagePolicy.MINUTE-todayTime(p);return left<=0?"今日已达上限 · 次日恢复":"距离每日上限还有 "+duration(left);},14);}
+   if(store.continuous(p)){liveText(()->"本轮连续  "+duration(store.prefs.getLong(p+"used",0)),16);liveProgress(p,false);
+    liveText(()->{long blocked=store.prefs.getLong(p+"blocked",0)-SystemClock.elapsedRealtime();return blocked>0?"休息中 · 剩余 "+duration(blocked):"连续使用上限 "+store.value(p,"stop",20)+" 分钟 · 休息 "+store.value(p,"rest",5)+" 分钟";},14);}
+   liveText(()->"最近一轮  "+duration(store.prefs.getLong(p+"lastSession",0)),13);
+   button("调整使用边界",()->edit(app));page=root;
+  }
+  text("数据仅覆盖服务运行期间。分屏、小窗及后台恢复的准确性仍需真机验证。",13);
  }
  private java.util.List<AppCatalog.App> enabledApps(){
   java.util.List<AppCatalog.App> result=new java.util.ArrayList<>();
@@ -76,14 +110,15 @@ public class MainActivity extends Activity {
  private void renderSetup(){
   boolean connected=GuardService.connected, authorized=accessibilityEnabled();
   int count=enabledApps().size();
-  text("快速开启",28);text("两步开始保护，返回后自动检查。",16);
+  text("快速开启",28);text("已完成 "+((connected?1:0)+(count>0?1:0))+" / 2 步 · 返回后自动检查",16);
+  LinearLayout root=page;page=ui.card(root);
   text("1 · 开启实时服务"+(connected?" ✓":authorized?" · 等待连接":""),22);
   text(connected?"服务已连接，可以识别受管控应用并执行提醒与休息规则。":authorized?"系统开关已开启，正在等待服务连接。若长时间未连接，可在系统设置中重新开启服务。":"点击下方按钮，在系统页面开启 Unscroll，然后返回。最后的开关需要你亲自确认。",15);
   if(!connected)button(authorized?"查看服务设置":"前往开启",this::explainAccessibility);
-  text("2 · 选择应用并开启规则"+(count>0?" ✓":""),22);
+  page=root;page=ui.card(root);text("2 · 选择应用并开启规则"+(count>0?" ✓":""),22);
   text(count>0?"已为 "+count+" 个应用开启规则。":"选择需要管理的 App，设置连续使用或每日总时长规则。",15);
   button(count>0?"调整应用规则":"选择要管理的应用",()->{tab="rules";render();});
-  text("后台运行设置 · 可选",20);
+  page=root;text("后台运行设置 · 可选",20);
   text("若服务经常断开，可检查应用系统设置中的后台活动和电池限制。不同手机的菜单名称可能不同。",14);
   button("查看后台与电池设置",this::openAppSettings);
   if(connected&&count>0){
@@ -106,45 +141,51 @@ public class MainActivity extends Activity {
   try{startActivity(intent);}catch(ActivityNotFoundException|SecurityException e){Toast.makeText(this,"无法打开此设置，请在系统设置中查找 Unscroll",Toast.LENGTH_LONG).show();}
  }
  private void renderStats(){
-  text("应用统计",28);text("仅统计当前已开启规则的 App",15);
+  text("时间去向",28);text("看看时间花在哪里，慢慢找到自己的节奏。",15);
   LinearLayout range=new LinearLayout(this);
-  for(int days:new int[]{1,7}){Button b=new Button(this);String label=getString(days==1?R.string.stats_today:R.string.stats_week);b.setText(statsDays==days?getString(R.string.stats_selected,label):label);range.addView(b,new LinearLayout.LayoutParams(0,-2,1));b.setOnClickListener(v->{statsDays=days;render();});}page.addView(range);
+  for(int days:new int[]{1,7}){Button b=new Button(this);String label=getString(days==1?R.string.stats_today:R.string.stats_week);b.setText(statsDays==days?getString(R.string.stats_selected,label):label);b.setSelected(statsDays==days);b.setTextColor(statsDays==days?ui.accent:ui.muted);b.setBackground(ui.shape(statsDays==days?ui.soft:ui.surface,14));b.setMinHeight(dp(48));range.addView(b,new LinearLayout.LayoutParams(0,-2,1));b.setOnClickListener(v->{statsDays=days;render();});}page.addView(range);
   java.util.List<String> dates=Store.recentDays(statsDays,new Date());
   text(dates.get(0)+(statsDays==1?"":" 至 "+dates.get(dates.size()-1)),14);
   java.util.List<AppCatalog.App> selected=enabledApps();
   java.util.Map<String,Long> totals=new java.util.HashMap<>();
   long total=0;int usedApps=0;
   for(AppCatalog.App app:selected){long value=store.monitoredTime(app.packageName,dates);totals.put(app.packageName,value);total+=value;if(value>0)usedApps++;}
-  text("监测总时长 · "+duration(total),24);
+  LinearLayout root=page;page=ui.card(root);text("监测总时长",14);text(duration(total),32);
   text("规则开启 "+selected.size()+" 个 · 有使用记录 "+usedApps+" 个",16);
   text(GuardService.connected?"● 服务已连接":"○ 服务未连接，当前不会新增监测数据",14);
   if(!GuardService.connected)button("快速开启保护",()->{tab="setup";render();});
+  page=root;button("刷新统计 · 更新于 "+new java.text.SimpleDateFormat("HH:mm:ss",Locale.ROOT).format(new Date()),this::render);
   if(selected.isEmpty()){text("还没有开启规则的 App",20);button("去开启应用规则",()->{tab="rules";render();});}
   else{
-   text("每日监测时长",20);
-   for(String date:dates){long dayTotal=0;for(AppCatalog.App app:selected)dayTotal+=store.monitoredTime(app.packageName,java.util.Collections.singletonList(date));text(date+" · "+duration(dayTotal),15);}
+   if(statsDays>1){
+    text("每日监测时长",20);page=ui.card(root);
+    Map<String,Long> dailyTotals=new LinkedHashMap<>();long peak=1;
+    for(String date:dates){long dayTotal=0;for(AppCatalog.App app:selected)dayTotal+=store.monitoredTime(app.packageName,Collections.singletonList(date));dailyTotals.put(date,dayTotal);peak=Math.max(peak,dayTotal);}
+    for(String date:dates){long value=dailyTotals.get(date);text(date.substring(5).replace('-','/')+(date.equals(today())?" · 今日":"")+"   "+duration(value),14);ProgressBar bar=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);bar.setMax(1000);bar.setProgress((int)(value*1000.0/peak));ui.tint(bar);page.addView(bar);}
+    page=root;
+   }
    selected.sort((a,b)->{int comparison=Long.compare(totals.get(b.packageName),totals.get(a.packageName));return comparison==0?a.name.compareTo(b.name):comparison;});
    text("App 用量排行",22);
    int rank=0;
    String today=dates.get(dates.size()-1);
    for(AppCatalog.App app:selected){
     String p=app.packageName;long value=totals.get(p);
-    text((++rank)+" · "+app.name,20);
+    page=ui.card(root);text("# "+(++rank),13);appHeading(app,page);
     text(duration(value)+" · 占比 "+(total==0?"0":String.format(Locale.ROOT,"%.1f",value*100.0/total))+"%",16);
-    ProgressBar share=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);share.setMax(1000);share.setProgress(total==0?0:(int)(value*1000.0/total));share.setContentDescription(app.name+" 用量占比");page.addView(share);
+    ProgressBar share=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);share.setMax(1000);share.setProgress(total==0?0:(int)(value*1000.0/total));share.setContentDescription(app.name+" 用量占比");ui.tint(share);page.addView(share);
     long todayTime=store.monitoredTime(p,java.util.Collections.singletonList(today));
     if(store.daily(p)){
      long limit=store.value(p,"dailyStop",60)*UsagePolicy.MINUTE;
      text("今日每日上限："+duration(todayTime)+" / "+store.value(p,"dailyStop",60)+" 分钟"+(todayTime>=limit?" · 已达上限":" · 剩余 "+duration(limit-todayTime)),14);
-     ProgressBar progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);progress.setMax(1000);progress.setProgress(limit<=0?0:(int)Math.min(1000,todayTime*1000.0/limit));progress.setContentDescription(app.name+" 今日上限进度");page.addView(progress);
+     ProgressBar progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);progress.setMax(1000);progress.setProgress(limit<=0?0:(int)Math.min(1000,todayTime*1000.0/limit));progress.setContentDescription(app.name+" 今日上限进度");ui.tint(progress);page.addView(progress);
     }else text("每日总时长规则未开启",14);
     text("本轮连续："+duration(store.prefs.getLong(p+"used",0))+" · 最近一轮："+duration(store.prefs.getLong(p+"lastSession",0)),14);
-    button("查看 / 调整 "+app.name+" 规则",()->edit(app));
+    button("调整使用边界",()->edit(app));page=root;
    }
   }
   text("数据仅来自规则开启且服务运行期间的前台监测，不代表系统完整用量。无记录显示 0；关闭规则后会从此页隐藏，历史数据仍保留。",13);
  }
- private String duration(long ms){return ms/60000+" 分 "+ms/1000%60+" 秒";}
+ private String duration(long ms){ms=Math.max(0,ms);long minutes=ms/60000;return minutes>=60?minutes/60+" 小时 "+minutes%60+" 分钟":minutes+" 分 "+ms/1000%60+" 秒";}
  private String ruleSummary(String p){
   return "连续规则："+(store.continuous(p)?store.value(p,"warn",15)+" 分钟提醒 / "+store.value(p,"stop",20)+" 分钟中断 / 休息 "+store.value(p,"rest",5)+" 分钟":"关闭")
    +"\n每日规则："+(store.daily(p)?store.value(p,"dailyWarn",45)+" 分钟提醒 / "+store.value(p,"dailyStop",60)+" 分钟限制至次日":"关闭")
@@ -162,54 +203,69 @@ public class MainActivity extends Activity {
    if(enabledOnly&&!store.enabled(p))continue;
    if(!app.name.toLowerCase(Locale.ROOT).contains(query)&&!p.toLowerCase(Locale.ROOT).contains(query))continue;
    shown++;
-   LinearLayout card=new LinearLayout(this);card.setOrientation(LinearLayout.VERTICAL);card.setPadding(dp(12),dp(12),dp(12),dp(12));card.setBackgroundColor(Color.WHITE);
+   LinearLayout card=ui.column();card.setPadding(dp(16),dp(16),dp(16),dp(16));card.setBackground(ui.shape(ui.surface,20));
    LinearLayout row=new LinearLayout(this);row.setGravity(android.view.Gravity.CENTER_VERTICAL);
    ImageView icon=new ImageView(this);icon.setImageDrawable(app.icon);icon.setContentDescription(app.name+" 图标");row.addView(icon,new LinearLayout.LayoutParams(dp(40),dp(40)));
-   TextView name=new TextView(this);name.setText(app.name);name.setTextSize(18);name.setPadding(dp(12),0,dp(8),0);row.addView(name,new LinearLayout.LayoutParams(0,-2,1));
-   Switch toggle=new Switch(this);toggle.setContentDescription(app.name+" 管控开关");toggle.setChecked(store.enabled(p)&&app.controllable);toggle.setEnabled(app.controllable);row.addView(toggle);card.addView(row);
-   TextView packageLabel=new TextView(this);packageLabel.setText(p);packageLabel.setTextSize(12);card.addView(packageLabel);
-   TextView summary=new TextView(this);summary.setText(app.controllable?ruleSummary(p):"必要系统功能，保持可用");summary.setPadding(0,dp(8),0,dp(8));card.addView(summary);
+   TextView name=new TextView(this);name.setText(app.name);name.setTextSize(18);name.setTextColor(ui.ink);name.setPadding(dp(12),0,dp(8),0);row.addView(name,new LinearLayout.LayoutParams(0,-2,1));
+   Switch toggle=new Switch(this);toggle.setContentDescription(app.name+" 管控开关");toggle.setMinHeight(dp(48));toggle.setMinWidth(dp(48));toggle.setChecked(store.enabled(p)&&app.controllable);toggle.setEnabled(app.controllable);row.addView(toggle);card.addView(row);
+   ui.text(card,p,12);
+   ui.text(card,app.controllable?ruleSummary(p):"必要系统功能，保持可用",14);
    if(app.controllable){
-    Button config=new Button(this);config.setText("配置提醒与中断");config.setOnClickListener(v->edit(app));card.addView(config);
+    ui.button(card,"配置提醒与休息",false,()->edit(app));
     toggle.setOnCheckedChangeListener((view,checked)->{
      if(checked){try{getPackageManager().getPackageInfo(p,0);}catch(android.content.pm.PackageManager.NameNotFoundException e){toggle.setChecked(false);Toast.makeText(this,"应用已卸载，请刷新列表",Toast.LENGTH_SHORT).show();return;}}
      if(checked&&!store.continuous(p)&&!store.daily(p)){toggle.setChecked(false);edit(app);return;}
      store.setEnabled(p,checked);
+     if(appCount!=null)appCount.setText(getString(R.string.app_counts,apps.size(),enabledApps().size()));
      if(enabledOnly&&!checked)renderApps();
     });
    }
    LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-1,-2);params.bottomMargin=dp(12);appList.addView(card,params);
   }
-  if(shown==0){TextView empty=new TextView(this);empty.setText(enabledOnly?"没有符合条件的已开启应用":"未找到应用，试试更换搜索词或刷新列表");appList.addView(empty);}
+  if(appCount!=null)appCount.setText(getString(R.string.app_counts,apps.size(),enabledApps().size()));
+  if(shown==0){ui.text(appList,enabledOnly?"没有符合条件的已开启应用。试试关闭筛选或更换搜索词。":"未找到应用，试试更换搜索词或刷新列表。",15);}
  } private void edit(AppCatalog.App app){
   String p=app.packageName;
-  LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);box.setPadding(dp(20),dp(12),dp(20),dp(12));
-  Switch enabled=new Switch(this);enabled.setText("启用此应用管控");enabled.setChecked(store.enabled(p));enabled.setEnabled(app.controllable);box.addView(enabled);
-  Switch continuous=new Switch(this);continuous.setText("连续使用规则");continuous.setChecked(store.continuous(p));box.addView(continuous);
-  TextView explanation=new TextView(this);explanation.setText("切到其他应用或锁屏结束本轮；10、30、60 分钟分别给一次小提醒。");box.addView(explanation);
+  LinearLayout box=ui.column();box.setPadding(dp(20),dp(12),dp(20),dp(16));box.setBackgroundColor(ui.background);
+  Switch enabled=ruleSwitch(box,"启用此应用管控",store.enabled(p));enabled.setEnabled(app.controllable);
+  LinearLayout continuousCard=ui.card(box);
+  Switch continuous=ruleSwitch(continuousCard,"连续使用",store.continuous(p));
+  ui.text(continuousCard,"切到其他应用或锁屏结束本轮。到达连续上限后，休息一会儿再继续。10、30、60 分钟各有一次小提醒。",14);
+  LinearLayout dailyCard=ui.card(box);
+  Switch daily=ruleSwitch(dailyCard,"每日总时长",store.daily(p));
+  ui.text(dailyCard,"累计当天的使用时间；到达上限后，限制至次日。切换应用不会清零。",14);
   EditText[] inputs=new EditText[5];
-  String[] labels={"连续：提醒分钟（1–1439）","连续：中断分钟（2–1440）","连续：休息分钟（1–60）","每日：提醒分钟（1–1439）","每日：累计上限分钟（2–1440）"};
+  String[] labels={"提前提醒 · 分钟（1–1439）","连续上限 · 分钟（2–1440）","休息时长 · 分钟（1–60）","提前提醒 · 分钟（1–1439）","每日上限 · 分钟（2–1440）"};
   String[] keys={"warn","stop","rest","dailyWarn","dailyStop"};int[] defaults={15,20,5,45,60};
   for(int i=0;i<5;i++){
-   if(i==3){TextView heading=new TextView(this);heading.setText("每日总时长规则 · 到达上限后限制至次日");heading.setPadding(0,dp(20),0,dp(8));box.addView(heading);}
-   TextView label=new TextView(this);label.setText(labels[i]);box.addView(label);
-   inputs[i]=new EditText(this);inputs[i].setInputType(android.text.InputType.TYPE_CLASS_NUMBER);inputs[i].setSingleLine(true);inputs[i].setText(Integer.toString(store.value(p,keys[i],defaults[i])));box.addView(inputs[i]);
+   LinearLayout section=i<3?continuousCard:dailyCard;
+   TextView label=ui.text(section,labels[i],14);
+   inputs[i]=new EditText(this);inputs[i].setId(android.view.View.generateViewId());label.setLabelFor(inputs[i].getId());inputs[i].setContentDescription(labels[i]);inputs[i].setTextColor(ui.ink);inputs[i].setMinHeight(dp(48));inputs[i].setInputType(android.text.InputType.TYPE_CLASS_NUMBER);inputs[i].setSingleLine(true);inputs[i].setText(String.format(Locale.ROOT,"%d",store.value(p,keys[i],defaults[i])));section.addView(inputs[i]);
   }
-  Switch daily=new Switch(this);daily.setText("开启每日总时长规则");daily.setChecked(store.daily(p));box.addView(daily);
-  Switch lock=new Switch(this);lock.setText("达到任一上限时尝试一次锁屏");lock.setChecked(store.prefs.getBoolean(p+"lock",false));box.addView(lock);
-  Runnable sync=()->{for(int i=0;i<3;i++)inputs[i].setEnabled(continuous.isChecked());for(int i=3;i<5;i++)inputs[i].setEnabled(daily.isChecked());};
-  continuous.setOnCheckedChangeListener((v,c)->sync.run());daily.setOnCheckedChangeListener((v,c)->sync.run());sync.run();
+  LinearLayout options=ui.card(box);Switch lock=ruleSwitch(options,"到达上限时尝试锁屏",store.prefs.getBoolean(p+"lock",false));
+  ui.text(options,"可选。仅尝试一次；失败时仍显示休息页。",13);
+  TextView preview=ui.text(box,"",14);
+  Runnable sync=()->{
+   for(int i=0;i<5;i++){boolean active=i<3?continuous.isChecked():daily.isChecked();inputs[i].setEnabled(active);inputs[i].setAlpha(active?1f:0.45f);if(!active)inputs[i].setError(null);}
+   preview.setText(!enabled.isChecked()?"保存后管控保持关闭，规则会保留。":!continuous.isChecked()&&!daily.isChecked()?"请至少开启一套规则。":"保存后规则立即生效；降低上限可能在下次打开目标应用时触发休息或每日限制。");
+  };
+  enabled.setOnCheckedChangeListener((v,c)->sync.run());continuous.setOnCheckedChangeListener((v,c)->sync.run());daily.setOnCheckedChangeListener((v,c)->sync.run());sync.run();
   ScrollView scroll=new ScrollView(this);scroll.addView(box);
-  AlertDialog dialog=new AlertDialog.Builder(this).setTitle(app.name+" 使用边界").setView(scroll).setPositiveButton("保存",null).setNegativeButton("取消",null).create();
+  AlertDialog dialog=new AlertDialog.Builder(this).setTitle(app.name+" · 使用边界").setView(scroll).setPositiveButton("保存规则",null).setNegativeButton("取消",null).create();
   dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
-   try{
-    int[] values=new int[5];for(int i=0;i<5;i++)values[i]=inputs[i].isEnabled()?Integer.parseInt(inputs[i].getText().toString()):store.value(p,keys[i],defaults[i]);
-    if(continuous.isChecked()&&(values[0]<1||values[0]>=values[1]||values[1]>1440||values[2]<1||values[2]>60))throw new IllegalArgumentException();
-    if(daily.isChecked()&&(values[3]<1||values[3]>=values[4]||values[4]>1440))throw new IllegalArgumentException();
+    int[] values=new int[5];EditText firstInvalid=null;
+    for(int i=0;i<5;i++){
+     inputs[i].setError(null);values[i]=store.value(p,keys[i],defaults[i]);if(!inputs[i].isEnabled())continue;
+     int min=(i==1||i==4)?2:1,max=i==2?60:(i==0||i==3)?1439:1440;
+     try{values[i]=Integer.parseInt(inputs[i].getText().toString().trim());if(values[i]<min||values[i]>max)throw new NumberFormatException();}
+     catch(NumberFormatException e){inputs[i].setError("请输入 "+min+"–"+max+" 之间的整数");if(firstInvalid==null)firstInvalid=inputs[i];}
+    }
+    if(firstInvalid==null)for(int index:new int[]{0,3})if(inputs[index].isEnabled()&&values[index]>=values[index+1]){inputs[index].setError("提醒时间必须小于上限");if(firstInvalid==null)firstInvalid=inputs[index];}
+    if(firstInvalid!=null){firstInvalid.requestFocus();return;}
     if(enabled.isChecked()&&!continuous.isChecked()&&!daily.isChecked()){Toast.makeText(this,"请至少开启一套时长规则",Toast.LENGTH_SHORT).show();return;}
     if(enabled.isChecked()){try{getPackageManager().getPackageInfo(p,0);}catch(android.content.pm.PackageManager.NameNotFoundException e){Toast.makeText(this,"应用已卸载，请刷新列表",Toast.LENGTH_SHORT).show();return;}}
-    store.saveRules(p,values[0],values[1],values[2],lock.isChecked(),enabled.isChecked(),continuous.isChecked(),daily.isChecked(),values[3],values[4]);dialog.dismiss();render();
-   }catch(IllegalArgumentException e){Toast.makeText(this,"请填写有效整数；提醒时间必须小于上限",Toast.LENGTH_SHORT).show();}
+    int y=contentScroll.getScrollY();store.saveRules(p,values[0],values[1],values[2],lock.isChecked(),enabled.isChecked(),continuous.isChecked(),daily.isChecked(),values[3],values[4]);dialog.dismiss();render();contentScroll.post(()->contentScroll.scrollTo(0,y));Toast.makeText(this,"使用边界已保存",Toast.LENGTH_SHORT).show();
   }));dialog.show();
  }
+ private Switch ruleSwitch(LinearLayout parent,String label,boolean checked){Switch toggle=new Switch(this);toggle.setText(label);toggle.setTextSize(16);toggle.setTextColor(ui.ink);toggle.setMinHeight(dp(56));toggle.setChecked(checked);parent.addView(toggle);return toggle;}
 }

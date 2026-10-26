@@ -7,7 +7,7 @@
   <intent><action android:name="android.intent.action.DIAL"/><data android:scheme="tel"/></intent>
   <intent><action android:name="android.settings.SETTINGS"/></intent>
  </queries>
- <application android:icon="@mipmap/ic_unscroll" android:roundIcon="@mipmap/ic_unscroll" android:dataExtractionRules="@xml/data_extraction_rules" android:label="Unscroll" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:supportsRtl="true">
+ <application android:icon="@mipmap/ic_unscroll" android:roundIcon="@mipmap/ic_unscroll" android:dataExtractionRules="@xml/data_extraction_rules" android:label="Unscroll" android:theme="@style/AppTheme" android:allowBackup="false" android:supportsRtl="true">
   <activity android:name=".MainActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>
   <service android:name=".GuardService" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE" android:exported="true">
    <intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter>

@@ -3,4 +3,5 @@
  <string name="stats_today">今日</string>
  <string name="stats_week">近 7 天</string>
  <string name="stats_selected">● %1$s</string>
+ <string name="app_counts">可见应用 %1$d 个 · 已开启 %2$d 个</string>
 </resources>

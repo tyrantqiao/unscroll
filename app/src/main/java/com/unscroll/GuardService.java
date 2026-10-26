@@ -15,7 +15,6 @@ import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
-import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.text.SimpleDateFormat;
@@ -161,11 +160,13 @@ public class GuardService extends AccessibilityService {
         removeOverlay();
         blocking = result.blocked(); overlayPackage = p; overlayKind = result.kind;
         boolean small = result.kind == UsagePolicy.Kind.MILESTONE;
+        Ui ui = new Ui(this);
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
+        if (blocking) panel.setGravity(Gravity.CENTER_VERTICAL);
         int padding = Math.round((small ? 14 : 24) * getResources().getDisplayMetrics().density);
         panel.setPadding(padding, padding, padding, padding);
-        panel.setBackgroundColor(0xfff4f8ef);
+        panel.setBackground(small ? ui.shape(ui.soft, 16) : ui.shape(ui.background, blocking ? 0 : 20));
         String name = p;
         try { name = getPackageManager().getApplicationLabel(getPackageManager().getApplicationInfo(p, 0)).toString(); }
         catch (android.content.pm.PackageManager.NameNotFoundException ignored) { }
@@ -175,20 +176,17 @@ public class GuardService extends AccessibilityService {
                 : blocking ? name + " 这一轮，到这里。"
                 : result.kind == UsagePolicy.Kind.DAILY_REMINDER ? name + " 今日累计接近上限。"
                 : name + " 连续使用接近上限。");
-        title.setTextSize(small ? 15 : 24); title.setTextColor(0xff194d3b); panel.addView(title);
+        title.setTextSize(small ? 15 : 28); title.setTextColor(ui.ink);title.setAccessibilityHeading(true);title.setPadding(0,0,0,ui.dp(16));panel.addView(title);
         if (!small) {
             countdown = new TextView(this);
             countdown.setText(blocking ? "休息一会儿，再决定要不要继续。" : "即将到达你设定的使用边界。");
-            countdown.setTextSize(18); panel.addView(countdown);
-            Button home = new Button(this); home.setText("回到桌面");
-            home.setOnClickListener(v -> { performGlobalAction(GLOBAL_ACTION_HOME); removeOverlay(); }); panel.addView(home);
+            countdown.setTextSize(18);countdown.setTextColor(ui.muted);countdown.setPadding(0,0,0,ui.dp(24));panel.addView(countdown);
+            ui.button(panel,"回到桌面，休息一下",true,() -> { performGlobalAction(GLOBAL_ACTION_HOME); removeOverlay(); });
             if (!blocking) {
-                Button resume = new Button(this); resume.setText("继续使用");
-                resume.setOnClickListener(v -> removeOverlay()); panel.addView(resume);
+                ui.button(panel,"继续使用",false,this::removeOverlay);
             }
-            Button settings = new Button(this); settings.setText("打开 Unscroll / 调整规则");
-            settings.setOnClickListener(v -> { removeOverlay(); startActivity(new Intent(this, MainActivity.class)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }); panel.addView(settings);
+            ui.button(panel,"调整使用边界",false,() -> { removeOverlay(); startActivity(new Intent(this, MainActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); });
         }
         int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
         if (small) flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
@@ -197,7 +195,9 @@ public class GuardService extends AccessibilityService {
                 blocking ? WindowManager.LayoutParams.MATCH_PARENT : WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, flags, android.graphics.PixelFormat.OPAQUE);
         lp.gravity = Gravity.TOP;
-        try { ((WindowManager) getSystemService(WINDOW_SERVICE)).addView(panel, lp); overlay = panel; }
+        android.widget.ScrollView container = new android.widget.ScrollView(this);
+        container.setFillViewport(true);container.addView(panel);
+        try { ((WindowManager) getSystemService(WINDOW_SERVICE)).addView(container, lp); overlay = container; }
         catch (RuntimeException e) { store.prefs.edit().putString("error", "提示界面显示失败：" + e.getClass().getSimpleName()).apply(); }
     }
 
