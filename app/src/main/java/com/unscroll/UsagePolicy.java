@@ -3,11 +3,10 @@ package com.unscroll;
 /** Pure policy, independent of Android. Durations use monotonic milliseconds. */
 public final class UsagePolicy {
     public static final long MINUTE = 60000L;
-    private static final int[] MILESTONES = {10, 30, 60};
     public final Session session = new Session();
     public long total;
     public boolean dailyWarned;
-    public int milestones;
+    private int reminderStage;
     public String day = "";
 
     public static final class Rules {
@@ -15,7 +14,7 @@ public final class UsagePolicy {
         public long warn = 15 * MINUTE, stop = 20 * MINUTE, rest = 5 * MINUTE;
         public long dailyWarn = 45 * MINUTE, dailyStop = 60 * MINUTE;
     }
-    public enum Kind { NONE, MILESTONE, CONTINUOUS_REMINDER, DAILY_REMINDER, CONTINUOUS_BLOCK, DAILY_BLOCK }
+    public enum Kind { NONE, USE_NOTICE, USE_COUNTDOWN, USE_EXIT, CONTINUOUS_REMINDER, DAILY_REMINDER, CONTINUOUS_BLOCK, DAILY_BLOCK }
     public static final class Result {
         public final Kind kind;
         public final int minutes;
@@ -54,26 +53,26 @@ public final class UsagePolicy {
         boolean continuousReminder = rules.continuous && !session.warned && session.used >= rules.warn;
         if (dailyReminder) dailyWarned = true;
         if (continuousReminder) session.warned = true;
-        int milestone = 0;
-        if (rules.continuous) {
-            for (int i = 0; i < MILESTONES.length; i++) {
-                if (session.used >= MILESTONES[i] * MINUTE && (milestones & (1 << i)) == 0) {
-                    milestones |= 1 << i;
-                    milestone = MILESTONES[i];
-                }
-            }
-        }
         if (rules.daily && total >= rules.dailyStop) return new Result(Kind.DAILY_BLOCK, 0, counted);
         if (rules.continuous && session.used >= rules.stop) {
             session.blockedUntil = now + rules.rest;
             return new Result(Kind.CONTINUOUS_BLOCK, 0, counted);
         }
-        if (dailyReminder) return new Result(Kind.DAILY_REMINDER, 0, counted);
-        if (continuousReminder) return new Result(Kind.CONTINUOUS_REMINDER, 0, counted);
-        return new Result(milestone == 0 ? Kind.NONE : Kind.MILESTONE, milestone, counted);
+        int minutes = (int) (session.used / MINUTE);
+        int stage = minutes >= 180 ? 3 : minutes >= 60 ? 2 : minutes >= 30 ? 1 : 0;
+        if (stage > reminderStage) {
+            reminderStage = stage;
+            Kind kind = stage == 3 ? Kind.USE_EXIT : stage == 2 ? Kind.USE_COUNTDOWN : Kind.USE_NOTICE;
+            if (stage > 1 || (!dailyReminder && !continuousReminder)) {
+                return new Result(kind, minutes, counted);
+            }
+        }
+        if (dailyReminder) return new Result(Kind.DAILY_REMINDER, minutes, counted);
+        if (continuousReminder) return new Result(Kind.CONTINUOUS_REMINDER, minutes, counted);
+        return new Result(Kind.NONE, 0, counted);
     }
 
     public void resetContinuous() {
-        session.used = 0; session.warned = false; session.awaySince = -1; milestones = 0;
+        session.used = 0; session.warned = false; session.awaySince = -1; reminderStage = 0;
     }
 }

@@ -13,13 +13,18 @@ public final class Store {
         prefs = context.getSharedPreferences("unscroll", Context.MODE_PRIVATE);
         // Migrate rules written by v0.1, including rules that are disabled.
         Set<String> packages = configuredPackages();
+        SharedPreferences.Editor migration = prefs.edit();
         for (Map.Entry<String, ?> entry : prefs.getAll().entrySet()) {
             String key = entry.getKey();
             if (key.endsWith("enabled") && entry.getValue() instanceof Boolean) {
-                packages.add(key.substring(0, key.length() - "enabled".length()));
+                String packageName = key.substring(0, key.length() - "enabled".length());
+                packages.add(packageName);
+                if (!prefs.contains(packageName + "continuousRule")) {
+                    migration.putBoolean(packageName + "continuousRule", true);
+                }
             }
         }
-        prefs.edit().putStringSet("rulePackages", packages).apply();
+        migration.putStringSet("rulePackages", packages).apply();
     }
 
     public Set<String> configuredPackages() {
@@ -61,6 +66,9 @@ public final class Store {
         SharedPreferences.Editor editor = prefs.edit()
                 .putStringSet("rulePackages", packages)
                 .putBoolean(packageName + "enabled", enabled);
+        if (!prefs.contains(packageName + "continuousRule")) {
+            editor.putBoolean(packageName + "continuousRule", false);
+        }
         if (!enabled) clearSession(editor, packageName);
         editor.apply();
     }
@@ -87,7 +95,7 @@ public final class Store {
         if (!enabled) clearSession(editor, packageName);
         editor.apply();
     }
-    public boolean continuous(String p) { return prefs.getBoolean(p + "continuousRule", true); }
+    public boolean continuous(String p) { return prefs.getBoolean(p + "continuousRule", prefs.contains(p + "stop")); }
     public boolean daily(String p) { return prefs.getBoolean(p + "dailyRule", false); }
 
     public UsagePolicy.Rules rules(String p) {

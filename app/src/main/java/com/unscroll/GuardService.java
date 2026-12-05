@@ -16,6 +16,7 @@ import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.TextView;
 import java.text.SimpleDateFormat;
 import java.util.Date;
@@ -34,6 +35,7 @@ public class GuardService extends AccessibilityService {
     private String foreground = "", previous = "", overlayPackage = "";
     private View overlay;
     private TextView countdown;
+    private ProgressBar countdownProgress;
     private long remindUntil;
     private boolean blocking;
     private UsagePolicy.Kind overlayKind = UsagePolicy.Kind.NONE;
@@ -42,6 +44,10 @@ public class GuardService extends AccessibilityService {
     };
 
     @Override protected void onServiceConnected() {
+        handler.removeCallbacks(ticker);
+        policies.clear();
+        previous = foreground = "";
+        removeOverlay();
         store = new Store(this);
         protectedApps = AppCatalog.protectedPackages(this);
         connected = true;
@@ -136,16 +142,55 @@ public class GuardService extends AccessibilityService {
                     store.prefs.edit().putString("lockResult", ok
                             ? "系统已接受锁屏请求，需确认实际效果" : "锁屏请求失败，已保留应用中断").apply();
                 }
-            } else if (result.kind != UsagePolicy.Kind.NONE) {
+            } else if (result.kind != UsagePolicy.Kind.NONE
+                    && (overlayKind != UsagePolicy.Kind.USE_EXIT && overlayKind != UsagePolicy.Kind.USE_COUNTDOWN
+                    || result.kind == UsagePolicy.Kind.USE_EXIT || !p.equals(overlayPackage))) {
                 showOverlay(p, result);
-                remindUntil = now + (result.kind == UsagePolicy.Kind.MILESTONE ? 4000 : 8000);
+                remindUntil = now + reminderDuration(result.kind);
             }
             if (policy.session.blockedUntil == 0) store.prefs.edit().putBoolean(p + "lockDone", false).apply();
             save(p, policy);
         }
-        if (overlay != null && ((blocking && !needsBlock)
-                || (!blocking && (!overlayPackage.equals(foreground) || now >= remindUntil)))) removeOverlay();
+        if (overlay != null) {
+            if (blocking ? !needsBlock : !overlayPackage.equals(foreground) || !store.enabled(overlayPackage)) {
+                removeOverlay();
+            } else if (!blocking) {
+                long remaining = remindUntil - now;
+                if (remaining <= 0) {
+                    if (overlayKind == UsagePolicy.Kind.USE_EXIT) leaveApp();
+                    else removeOverlay();
+                } else if (countdownProgress != null) {
+                    updateCountdown(remaining);
+                }
+            }
+        }
         previous = foreground;
+    }
+
+    private long reminderDuration(UsagePolicy.Kind kind) {
+        switch (kind) {
+            case USE_NOTICE: return 4000;
+            case USE_COUNTDOWN: return 10000;
+            case USE_EXIT: return 30000;
+            default: return 8000;
+        }
+    }
+
+    private void updateCountdown(long remaining) {
+        long seconds = (remaining + 999) / 1000;
+        String message = overlayKind == UsagePolicy.Kind.USE_EXIT
+                ? "将在 " + seconds + " 秒后退出应用" : "提示将在 " + seconds + " 秒后收起";
+        if (!message.contentEquals(countdown.getText())) countdown.setText(message);
+        countdownProgress.setProgress((int) remaining);
+    }
+
+    private void leaveApp() {
+        String target = overlayPackage;
+        removeOverlay();
+        if (!target.equals(currentPackage())) return;
+        if (!performGlobalAction(GLOBAL_ACTION_HOME)) {
+            store.prefs.edit().putString("error", "系统未能返回桌面，请手动退出应用。").apply();
+        }
     }
 
     private void save(String p, UsagePolicy policy) {
@@ -159,29 +204,46 @@ public class GuardService extends AccessibilityService {
     private void showOverlay(String p, UsagePolicy.Result result) {
         removeOverlay();
         blocking = result.blocked(); overlayPackage = p; overlayKind = result.kind;
-        boolean small = result.kind == UsagePolicy.Kind.MILESTONE;
+        boolean small = result.kind == UsagePolicy.Kind.USE_NOTICE;
+        boolean exit = result.kind == UsagePolicy.Kind.USE_EXIT;
+        boolean timed = exit || result.kind == UsagePolicy.Kind.USE_COUNTDOWN;
         Ui ui = new Ui(this);
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
-        if (blocking) panel.setGravity(Gravity.CENTER_VERTICAL);
-        int padding = Math.round((small ? 14 : 24) * getResources().getDisplayMetrics().density);
+        int padding = ui.dp(small ? 18 : 24);
         panel.setPadding(padding, padding, padding, padding);
-        panel.setBackground(small ? ui.shape(ui.soft, 16) : ui.shape(ui.background, blocking ? 0 : 20));
+        android.graphics.drawable.GradientDrawable card = ui.shape(small ? ui.soft : ui.surface, 24);
+        card.setStroke(ui.dp(1), ui.outline);
+        panel.setBackground(card);
+        panel.setElevation(ui.dp(6));
         String name = p;
         try { name = getPackageManager().getApplicationLabel(getPackageManager().getApplicationInfo(p, 0)).toString(); }
         catch (android.content.pm.PackageManager.NameNotFoundException ignored) { }
-        TextView title = new TextView(this);
-        title.setText(small ? name + " 已连续使用 " + result.minutes + " 分钟，记得休息一下。"
-                : result.kind == UsagePolicy.Kind.DAILY_BLOCK ? name + " 今日使用已达上限。"
-                : blocking ? name + " 这一轮，到这里。"
-                : result.kind == UsagePolicy.Kind.DAILY_REMINDER ? name + " 今日累计接近上限。"
-                : name + " 连续使用接近上限。");
-        title.setTextSize(small ? 15 : 28); title.setTextColor(ui.ink);title.setAccessibilityHeading(true);title.setPadding(0,0,0,ui.dp(16));panel.addView(title);
-        if (!small) {
-            countdown = new TextView(this);
-            countdown.setText(blocking ? "休息一会儿，再决定要不要继续。" : "即将到达你设定的使用边界。");
-            countdown.setTextSize(18);countdown.setTextColor(ui.muted);countdown.setPadding(0,0,0,ui.dp(24));panel.addView(countdown);
-            ui.button(panel,"回到桌面，休息一下",true,() -> { performGlobalAction(GLOBAL_ACTION_HOME); removeOverlay(); });
+        TextView appName = ui.text(panel, name, 14);
+        appName.setTextColor(ui.accent);
+        int minutes = result.minutes;
+        String duration = minutes < 60 ? minutes + " 分钟"
+                : minutes / 60 + " 小时" + (minutes % 60 == 0 ? "" : " " + minutes % 60 + " 分钟");
+        ui.text(panel, small || timed ? "已连续使用 " + duration
+                : result.kind == UsagePolicy.Kind.DAILY_BLOCK ? "今日使用已达上限"
+                : blocking ? "连续使用已达上限"
+                : result.kind == UsagePolicy.Kind.DAILY_REMINDER ? "今日累计接近上限"
+                : "连续使用接近上限", small ? 20 : 26);
+        if (small) {
+            ui.text(panel, "可以起来活动一下。", 14);
+        } else if (timed) {
+            countdown = ui.text(panel, "", 15);
+            countdownProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+            countdownProgress.setMax((int) reminderDuration(result.kind));
+            ui.tint(countdownProgress);
+            panel.addView(countdownProgress);
+            updateCountdown(reminderDuration(result.kind));
+            ui.button(panel, exit ? "确认继续使用" : "关闭提醒", true, this::removeOverlay);
+            if (exit) ui.button(panel, "现在退出应用", false, this::leaveApp);
+        } else {
+            countdown = ui.text(panel, blocking ? "休息一会儿，再决定要不要继续。"
+                    : "即将到达你设定的使用上限。", 15);
+            ui.button(panel, "返回桌面", true, this::leaveApp);
             if (!blocking) {
                 ui.button(panel,"继续使用",false,this::removeOverlay);
             }
@@ -193,16 +255,33 @@ public class GuardService extends AccessibilityService {
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT,
                 blocking ? WindowManager.LayoutParams.MATCH_PARENT : WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, flags, android.graphics.PixelFormat.OPAQUE);
-        lp.gravity = Gravity.TOP;
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, flags, android.graphics.PixelFormat.TRANSLUCENT);
+        lp.gravity = blocking ? Gravity.CENTER : Gravity.TOP;
         android.widget.ScrollView container = new android.widget.ScrollView(this);
-        container.setFillViewport(true);container.addView(panel);
+        container.setClipToPadding(false);
+        container.setPadding(ui.dp(16), ui.dp(16), ui.dp(16), ui.dp(16));
+        if (blocking) container.setBackgroundColor(0x990b1610);
+        android.widget.FrameLayout frame = new android.widget.FrameLayout(this);
+        int width = Math.min(ui.dp(440), Math.max(1, getResources().getDisplayMetrics().widthPixels - ui.dp(32)));
+        frame.addView(panel, new android.widget.FrameLayout.LayoutParams(width,
+                WindowManager.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+        container.setFillViewport(blocking);
+        container.addView(frame);
         try { ((WindowManager) getSystemService(WINDOW_SERVICE)).addView(container, lp); overlay = container; }
-        catch (RuntimeException e) { store.prefs.edit().putString("error", "提示界面显示失败：" + e.getClass().getSimpleName()).apply(); }
+        catch (RuntimeException e) {
+            removeOverlay();
+            store.prefs.edit().putString("error", "提示界面显示失败：" + e.getClass().getSimpleName()).apply();
+        }
     }
 
     private void removeOverlay() {
-        if (overlay != null) { ((WindowManager) getSystemService(WINDOW_SERVICE)).removeView(overlay); overlay = null; countdown = null; }
+        if (overlay != null) ((WindowManager) getSystemService(WINDOW_SERVICE)).removeView(overlay);
+        overlay = null;
+        countdown = null;
+        countdownProgress = null;
+        overlayKind = UsagePolicy.Kind.NONE;
+        overlayPackage = "";
+        blocking = false;
     }
     @Override public void onInterrupt() { removeOverlay(); }
     @Override public void onDestroy() {

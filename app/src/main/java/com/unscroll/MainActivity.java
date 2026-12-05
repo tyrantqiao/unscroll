@@ -5,6 +5,10 @@ public class MainActivity extends Activity {
  private int statsDays=1; private ScrollView contentScroll; private Ui ui; private TextView appCount;
  private final java.util.List<Runnable> liveUpdates=new ArrayList<>();
  private boolean renderedConnected, renderedAuthorized; private String renderedDate;
+ private String installedVersion, updateMessage="";
+ private boolean checkingUpdate;
+ private ReleaseUpdate availableUpdate;
+ private Runnable refreshUpdateCard;
  private final Runnable refresh=new Runnable(){public void run(){
   boolean serviceChanged=renderedConnected!=GuardService.connected;
   boolean setupChanged=tab.equals("setup")&&renderedAuthorized!=accessibilityEnabled();
@@ -33,7 +37,7 @@ public class MainActivity extends Activity {
   Runnable update=()->{long used=daily?todayTime(p):store.prefs.getLong(p+"used",0);long limit=store.value(p,daily?"dailyStop":"stop",daily?60:20)*UsagePolicy.MINUTE;bar.setProgress((int)Math.min(1000,used*1000.0/Math.max(1,limit)));};update.run();liveUpdates.add(update);
  }
  private void render(){
-  liveUpdates.clear();renderedConnected=GuardService.connected;renderedAuthorized=accessibilityEnabled();renderedDate=today();
+  liveUpdates.clear();refreshUpdateCard=null;renderedConnected=GuardService.connected;renderedAuthorized=accessibilityEnabled();renderedDate=today();
   LinearLayout shell=ui.column();shell.setBackgroundColor(ui.background);
   ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);contentScroll=scroll;page=ui.column();page.setPadding(dp(20),dp(16),dp(20),dp(20));scroll.addView(page);shell.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
   LinearLayout nav=new LinearLayout(this);nav.setBackgroundColor(ui.surface);nav.setPadding(dp(8),dp(8),dp(8),dp(8));
@@ -65,7 +69,80 @@ public class MainActivity extends Activity {
    button("应用系统设置 / 后台与电池",this::openAppSettings);
    page=root;page=ui.card(root);text("设备与运行检查",20);text(Build.MANUFACTURER+" "+Build.MODEL+" / Android "+Build.VERSION.RELEASE,14);
    text("ColorOS：请在应用系统设置检查后台活动和电池限制；具体菜单依实际版本。先用 1 分钟提醒 / 2 分钟中断测试，确认后再配置正式阈值。",15);text(store.prefs.getString("lockResult","系统锁屏：尚未测试"),14);String error=store.prefs.getString("error","");if(!error.isEmpty())text(error,14);page=root;
+   renderUpdateCard(root);
    text("隐私与数据",20);text("规则与监测记录保存在本机；仅识别当前应用包名，不读取聊天、页面文字或截图。",14);
+  }
+ }
+ private void renderUpdateCard(LinearLayout root) {
+  if (installedVersion == null) {
+   try {
+    installedVersion = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+   } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {
+    installedVersion = "";
+   }
+  }
+  LinearLayout card = ui.card(root);
+  ui.text(card, "应用版本", 20);
+  ui.text(card, installedVersion.isEmpty() ? "无法读取当前版本" : "当前版本 " + installedVersion, 15);
+  Button check = ui.button(card, "检查更新", false, this::checkForUpdate);
+  TextView status = ui.text(card, "", 14);
+  status.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
+  Button download = ui.button(card, "下载新版 APK", true, this::openUpdate);
+  refreshUpdateCard = () -> {
+   check.setEnabled(!installedVersion.isEmpty() && !checkingUpdate);
+   check.setText(checkingUpdate ? "正在检查…" : "检查更新");
+   status.setText(updateMessage);
+   status.setVisibility(updateMessage.isEmpty() ? android.view.View.GONE : android.view.View.VISIBLE);
+   download.setVisibility(availableUpdate == null ? android.view.View.GONE : android.view.View.VISIBLE);
+   download.setText(availableUpdate != null && availableUpdate.apkUrl == null ? "查看版本发布页" : "下载新版 APK");
+  };
+  refreshUpdateCard.run();
+ }
+
+ private void checkForUpdate() {
+  if (checkingUpdate) return;
+  checkingUpdate = true;
+  availableUpdate = null;
+  updateMessage = "";
+  refreshUpdateCard.run();
+  String currentVersion = installedVersion;
+  new Thread(() -> {
+   ReleaseUpdate update = null;
+   String message;
+   try {
+    ReleaseUpdate latest = ReleaseUpdate.latest();
+    if (latest == null) {
+     message = "暂未找到可访问的正式发布。";
+    } else if (ReleaseUpdate.compareVersions(latest.version, currentVersion) > 0) {
+     update = latest;
+     message = "发现新版本 " + latest.version;
+     if (latest.apkUrl == null) message += "，请在发布页查看安装包。";
+    } else {
+     message = "当前已是最新版本。";
+    }
+   } catch (java.io.IOException | org.json.JSONException | IllegalArgumentException e) {
+    message = "检查更新失败，请稍后重试。";
+   }
+   ReleaseUpdate result = update;
+   String resultMessage = message;
+   handler.post(() -> {
+    if (isDestroyed() || isFinishing()) return;
+    checkingUpdate = false;
+    availableUpdate = result;
+    updateMessage = resultMessage;
+    if (refreshUpdateCard != null) refreshUpdateCard.run();
+   });
+  }, "release-update").start();
+ }
+
+ private void openUpdate() {
+  ReleaseUpdate update = availableUpdate;
+  if (update == null) return;
+  String url = update.apkUrl == null ? update.releasePage : update.apkUrl;
+  try {
+   startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)));
+  } catch (ActivityNotFoundException e) {
+   Toast.makeText(this, "未找到可打开下载链接的应用。", Toast.LENGTH_SHORT).show();
   }
  }
  private void renderToday(){
@@ -73,7 +150,7 @@ public class MainActivity extends Activity {
   text("今天，留一点空白。",28);
   LinearLayout root=page;page=ui.card(root);page.setBackground(ui.shape(ui.soft,22));
   text(GuardService.connected?"● 实时服务已连接":"○ 保护尚未运行",18);
-  text(GuardService.connected?"已为 "+enabledApps().size()+" 个应用开启规则。":"开启无障碍服务后，提醒与休息规则才会生效。",14);
+  text(GuardService.connected?"已为 "+enabledApps().size()+" 个应用开启规则，开机解锁后自动恢复。":"开启无障碍服务后，提醒与休息规则才会生效。",14);
   if(!GuardService.connected)ui.button(page,"快速开启保护",true,()->go("setup"));
   page=root;page=ui.card(root);text("今日监测总时长",14);
   liveText(()->{long total=0;for(AppCatalog.App app:enabledApps())total+=todayTime(app.packageName);return duration(total);},32);
@@ -87,7 +164,7 @@ public class MainActivity extends Activity {
    liveText(()->"今日累计  "+duration(todayTime(p)),22);
    if(store.daily(p)){liveProgress(p,true);liveText(()->{long left=store.value(p,"dailyStop",60)*UsagePolicy.MINUTE-todayTime(p);return left<=0?"今日已达上限 · 次日恢复":"距离每日上限还有 "+duration(left);},14);}
    if(store.continuous(p)){liveText(()->"本轮连续  "+duration(store.prefs.getLong(p+"used",0)),16);liveProgress(p,false);
-    liveText(()->{long blocked=store.prefs.getLong(p+"blocked",0)-SystemClock.elapsedRealtime();return blocked>0?"休息中 · 剩余 "+duration(blocked):"连续使用上限 "+store.value(p,"stop",20)+" 分钟 · 休息 "+store.value(p,"rest",5)+" 分钟";},14);}
+    liveText(()->{long blocked=store.prefs.getLong(p+"blocked",0)-SystemClock.elapsedRealtime();return blocked>0?"休息中 · 剩余 "+duration(blocked):store.continuous(p)?"连续使用上限 "+store.value(p,"stop",20)+" 分钟 · 休息 "+store.value(p,"rest",5)+" 分钟":"连续使用提醒 · 30 分钟 / 1 小时 / 3 小时";},14);}
    liveText(()->"最近一轮  "+duration(store.prefs.getLong(p+"lastSession",0)),13);
    button("调整使用边界",()->edit(app));page=root;
   }
@@ -214,7 +291,6 @@ public class MainActivity extends Activity {
     ui.button(card,"配置提醒与休息",false,()->edit(app));
     toggle.setOnCheckedChangeListener((view,checked)->{
      if(checked){try{getPackageManager().getPackageInfo(p,0);}catch(android.content.pm.PackageManager.NameNotFoundException e){toggle.setChecked(false);Toast.makeText(this,"应用已卸载，请刷新列表",Toast.LENGTH_SHORT).show();return;}}
-     if(checked&&!store.continuous(p)&&!store.daily(p)){toggle.setChecked(false);edit(app);return;}
      store.setEnabled(p,checked);
      if(appCount!=null)appCount.setText(getString(R.string.app_counts,apps.size(),enabledApps().size()));
      if(enabledOnly&&!checked)renderApps();
@@ -228,9 +304,10 @@ public class MainActivity extends Activity {
   String p=app.packageName;
   LinearLayout box=ui.column();box.setPadding(dp(20),dp(12),dp(20),dp(16));box.setBackgroundColor(ui.background);
   Switch enabled=ruleSwitch(box,"启用此应用管控",store.enabled(p));enabled.setEnabled(app.controllable);
+  ui.text(box,"连续使用 30 分钟、1 小时和 3 小时会收到提醒。切换应用或锁屏后重新计时。",14);
   LinearLayout continuousCard=ui.card(box);
-  Switch continuous=ruleSwitch(continuousCard,"连续使用",store.continuous(p));
-  ui.text(continuousCard,"切到其他应用或锁屏结束本轮。到达连续上限后，休息一会儿再继续。10、30、60 分钟各有一次小提醒。",14);
+  Switch continuous=ruleSwitch(continuousCard,"自定义连续上限",store.continuous(p));
+  ui.text(continuousCard,"到达自定义上限时进入休息时段。",14);
   LinearLayout dailyCard=ui.card(box);
   Switch daily=ruleSwitch(dailyCard,"每日总时长",store.daily(p));
   ui.text(dailyCard,"累计当天的使用时间；到达上限后，限制至次日。切换应用不会清零。",14);
@@ -247,7 +324,7 @@ public class MainActivity extends Activity {
   TextView preview=ui.text(box,"",14);
   Runnable sync=()->{
    for(int i=0;i<5;i++){boolean active=i<3?continuous.isChecked():daily.isChecked();inputs[i].setEnabled(active);inputs[i].setAlpha(active?1f:0.45f);if(!active)inputs[i].setError(null);}
-   preview.setText(!enabled.isChecked()?"保存后管控保持关闭，规则会保留。":!continuous.isChecked()&&!daily.isChecked()?"请至少开启一套规则。":"保存后规则立即生效；降低上限可能在下次打开目标应用时触发休息或每日限制。");
+   preview.setText(!enabled.isChecked()?"保存后管控保持关闭，规则会保留。":"保存后规则立即生效；降低上限可能在下次打开目标应用时触发休息或每日限制。");
   };
   enabled.setOnCheckedChangeListener((v,c)->sync.run());continuous.setOnCheckedChangeListener((v,c)->sync.run());daily.setOnCheckedChangeListener((v,c)->sync.run());sync.run();
   ScrollView scroll=new ScrollView(this);scroll.addView(box);
@@ -262,7 +339,6 @@ public class MainActivity extends Activity {
     }
     if(firstInvalid==null)for(int index:new int[]{0,3})if(inputs[index].isEnabled()&&values[index]>=values[index+1]){inputs[index].setError("提醒时间必须小于上限");if(firstInvalid==null)firstInvalid=inputs[index];}
     if(firstInvalid!=null){firstInvalid.requestFocus();return;}
-    if(enabled.isChecked()&&!continuous.isChecked()&&!daily.isChecked()){Toast.makeText(this,"请至少开启一套时长规则",Toast.LENGTH_SHORT).show();return;}
     if(enabled.isChecked()){try{getPackageManager().getPackageInfo(p,0);}catch(android.content.pm.PackageManager.NameNotFoundException e){Toast.makeText(this,"应用已卸载，请刷新列表",Toast.LENGTH_SHORT).show();return;}}
     int y=contentScroll.getScrollY();store.saveRules(p,values[0],values[1],values[2],lock.isChecked(),enabled.isChecked(),continuous.isChecked(),daily.isChecked(),values[3],values[4]);dialog.dismiss();render();contentScroll.post(()->contentScroll.scrollTo(0,y));Toast.makeText(this,"使用边界已保存",Toast.LENGTH_SHORT).show();
   }));dialog.show();

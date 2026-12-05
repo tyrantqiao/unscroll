@@ -12,13 +12,18 @@ public class UsagePolicyTest {
         r.warn = 100 * UsagePolicy.MINUTE; r.stop = 120 * UsagePolicy.MINUTE; return r;
     }
 
-    @Test public void tenThirtySixtyAppearOnlyOnceEachSession() {
+    @Test public void threeRemindersAppearOnlyOnceEachSessionWithoutCustomLimits() {
         UsagePolicy p = policy(); UsagePolicy.Rules r = longSession();
-        int[] targets = {10,30,60}; long previous = 0;
-        for (int target : targets) {
-            long t = target * UsagePolicy.MINUTE;
-            UsagePolicy.Result result = p.advance(t, t-previous, true, r);
-            assertEquals(UsagePolicy.Kind.MILESTONE, result.kind); assertEquals(target, result.minutes);
+        r.continuous = false;
+        int[] targets = {30, 60, 180};
+        UsagePolicy.Kind[] kinds = {UsagePolicy.Kind.USE_NOTICE, UsagePolicy.Kind.USE_COUNTDOWN, UsagePolicy.Kind.USE_EXIT};
+        long previous = 0;
+        for (int i = 0; i < targets.length; i++) {
+            long t = targets[i] * UsagePolicy.MINUTE;
+            assertEquals(UsagePolicy.Kind.NONE, p.advance(t - 1, t - 1 - previous, true, r).kind);
+            UsagePolicy.Result result = p.advance(t, 1, true, r);
+            assertEquals(kinds[i], result.kind);
+            assertEquals(targets[i], result.minutes);
             assertEquals(UsagePolicy.Kind.NONE, p.advance(t, 0, true, r).kind);
             previous = t;
         }
@@ -26,10 +31,12 @@ public class UsagePolicyTest {
 
     @Test public void leavingStartsNewContinuousSessionButRetainsDailyTotal() {
         UsagePolicy p = policy(); UsagePolicy.Rules r = longSession();
-        p.advance(600000,600000,true,r); p.advance(600001,0,false,r);
-        assertEquals(0,p.session.used); assertEquals(600000,p.total);
-        assertEquals(UsagePolicy.Kind.MILESTONE,p.advance(1200001,600000,true,r).kind);
-        assertEquals(1200000,p.total);
+        long firstReminder = 30 * UsagePolicy.MINUTE;
+        p.advance(firstReminder, firstReminder, true, r);
+        p.advance(firstReminder + 1, 0, false, r);
+        assertEquals(0,p.session.used); assertEquals(firstReminder,p.total);
+        assertEquals(UsagePolicy.Kind.USE_NOTICE,p.advance(2 * firstReminder + 1, firstReminder, true, r).kind);
+        assertEquals(2 * firstReminder,p.total);
     }
 
     @Test public void dailyRuleWorksWithContinuousRuleDisabled() {
@@ -65,14 +72,14 @@ public class UsagePolicyTest {
     }
 
     @Test public void customReminderAtMilestoneDoesNotDuplicate() {
-        UsagePolicy p=policy();UsagePolicy.Rules r=longSession();r.warn=600000;
-        assertEquals(UsagePolicy.Kind.CONTINUOUS_REMINDER,p.advance(600000,600000,true,r).kind);
-        assertEquals(UsagePolicy.Kind.NONE,p.advance(600001,1,true,r).kind);
+        UsagePolicy p=policy();UsagePolicy.Rules r=longSession();r.warn=30 * UsagePolicy.MINUTE;
+        assertEquals(UsagePolicy.Kind.CONTINUOUS_REMINDER,p.advance(r.warn,r.warn,true,r).kind);
+        assertEquals(UsagePolicy.Kind.NONE,p.advance(r.warn + 1,1,true,r).kind);
     }
 
     @Test public void limitAtMilestoneDoesNotShowSmallReminder() {
-        UsagePolicy p=policy();UsagePolicy.Rules r=longSession();r.stop=600000;
-        assertEquals(UsagePolicy.Kind.CONTINUOUS_BLOCK,p.advance(600000,600000,true,r).kind);
+        UsagePolicy p=policy();UsagePolicy.Rules r=longSession();r.stop=30 * UsagePolicy.MINUTE;
+        assertEquals(UsagePolicy.Kind.CONTINUOUS_BLOCK,p.advance(r.stop,r.stop,true,r).kind);
     }
 
     @Test public void midnightSplitsDailyTimeButPreservesContinuousTime() {

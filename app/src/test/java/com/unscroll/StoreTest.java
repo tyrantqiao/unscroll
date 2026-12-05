@@ -99,6 +99,7 @@ public class StoreTest {
         Store store = memory.open();
         assertFalse(store.enabled("new.app"));
         store.setEnabled("new.app", true);
+        assertFalse(memory.open().continuous("new.app"));
         store.configuredPackages().clear();
         assertTrue(store.configuredPackages().contains("new.app"));
     }
