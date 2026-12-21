@@ -51,6 +51,7 @@ public class GuardService extends AccessibilityService {
         store = new Store(this);
         protectedApps = AppCatalog.protectedPackages(this);
         connected = true;
+        GuardAlert.clear(this);
         last = SystemClock.elapsedRealtime();
         int boot = Settings.Global.getInt(getContentResolver(), Settings.Global.BOOT_COUNT, -1);
         boolean sameBoot = boot >= 0 && boot == store.prefs.getInt("boot", -2);
@@ -285,6 +286,11 @@ public class GuardService extends AccessibilityService {
     }
     @Override public void onInterrupt() { removeOverlay(); }
     @Override public void onDestroy() {
-        connected = false; handler.removeCallbacksAndMessages(null); removeOverlay(); super.onDestroy();
+        boolean wasConnected = connected;
+        connected = false;
+        handler.removeCallbacksAndMessages(null);
+        removeOverlay();
+        if (wasConnected) GuardAlert.show(this);
+        super.onDestroy();
     }
 }

@@ -19,7 +19,59 @@ public class MainActivity extends Activity {
  }};
  @Override public void onCreate(Bundle state){super.onCreate(state);ui=new Ui(this);store=new Store(this);if(state!=null){tab=state.getString("tab","today");statsDays=state.getInt("statsDays",1);search=state.getString("search","");enabledOnly=state.getBoolean("enabledOnly",false);}else if(!store.prefs.getBoolean("setupFinished",false))tab="setup";}
  @Override protected void onSaveInstanceState(Bundle state){super.onSaveInstanceState(state);state.putString("tab",tab);state.putInt("statsDays",statsDays);state.putString("search",search);state.putBoolean("enabledOnly",enabledOnly);}
- @Override protected void onResume(){super.onResume();apps=AppCatalog.load(this);render();handler.postDelayed(refresh,2000);}
+ private AlertDialog protectionPrompt;
+ private boolean promptedOnEntry;
+ @Override protected void onNewIntent(Intent intent){
+  super.onNewIntent(intent);
+  setIntent(intent);
+ }
+ @Override protected void onResume(){
+  super.onResume();
+  if(getIntent().getBooleanExtra("openSetup",false)){
+   getIntent().removeExtra("openSetup");
+   if(protectionPrompt!=null)protectionPrompt.dismiss();
+   tab="setup";
+  }
+  apps=AppCatalog.load(this);render();handler.postDelayed(refresh,2000);
+  if(!promptedOnEntry&&!tab.equals("setup"))promptForProtection();
+  promptedOnEntry=true;
+ }
+ private void promptForProtection(){
+  if(protectionPrompt!=null&&protectionPrompt.isShowing())return;
+  boolean needsService=!GuardService.connected&&!accessibilityEnabled();
+  if(!needsService&&!enabledApps().isEmpty())return;
+  LinearLayout panel=ui.column();
+  panel.setPadding(dp(24),dp(20),dp(24),dp(20));
+  panel.setBackground(ui.shape(ui.surface,24));
+  TextView status=ui.text(panel,"●  保护尚未运行",16);
+  status.setTextColor(ui.accent);
+  ui.text(panel,needsService?"请开启无障碍服务":"选择要管控的应用",25);
+  ui.text(panel,needsService?"服务关闭时，Unscroll 无法计时、提醒或执行休息规则。":"还没有应用开启管控。选择一个应用，打开管控开关，即可开始计时。",16);
+  ui.text(panel,needsService?"在系统设置中找到 Unscroll，打开开关并确认，然后返回。":"你可以为每个应用分别设置提醒和休息时间。",14);
+  ScrollView scroll=new ScrollView(this);
+  scroll.addView(panel);
+  AlertDialog dialog=new AlertDialog.Builder(this).setView(scroll).create();
+  protectionPrompt=dialog;
+  ui.button(panel,needsService?"查看说明并开启":"选择应用",true,()->{
+   dialog.dismiss();
+   if(needsService)explainAccessibility();
+   else{enabledOnly=false;search="";go("rules");}
+  });
+  ui.button(panel,"稍后再说",false,dialog::dismiss);
+  dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
+  dialog.show();
+ }
+ private void notificationOption(){
+  boolean allowed=GuardAlert.enabled(this);
+  button(allowed?"断开提醒已开启 · 管理通知":"开启服务断开通知",()->{
+   if(Build.VERSION.SDK_INT>=33&&!allowed&&
+      checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED&&
+      (!store.prefs.getBoolean("askedNotifications",false)||shouldShowRequestPermissionRationale(android.Manifest.permission.POST_NOTIFICATIONS))){
+    store.prefs.edit().putBoolean("askedNotifications",true).apply();
+    requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},101);
+   }else openSettings(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE,getPackageName()));
+  });
+ }
  @Override protected void onPause(){handler.removeCallbacks(refresh);super.onPause();}
  private TextView text(String s,int size){return ui.text(page,s,size);}
  private void button(String label,Runnable action){ui.button(page,label,false,action);}
@@ -66,6 +118,7 @@ public class MainActivity extends Activity {
    button("快速开启引导",()->{tab="setup";render();});
    text("当前提醒、中断与统计不依赖使用情况访问，无需额外授权。",14);
    button("开启实时提醒与中断",this::explainAccessibility);
+   notificationOption();
    button("应用系统设置 / 后台与电池",this::openAppSettings);
    page=root;page=ui.card(root);text("设备与运行检查",20);text(Build.MANUFACTURER+" "+Build.MODEL+" / Android "+Build.VERSION.RELEASE,14);
    text("ColorOS：请在应用系统设置检查后台活动和电池限制；具体菜单依实际版本。先用 1 分钟提醒 / 2 分钟中断测试，确认后再配置正式阈值。",15);text(store.prefs.getString("lockResult","系统锁屏：尚未测试"),14);String error=store.prefs.getString("error","");if(!error.isEmpty())text(error,14);page=root;
@@ -152,6 +205,7 @@ public class MainActivity extends Activity {
   text(GuardService.connected?"● 实时服务已连接":"○ 保护尚未运行",18);
   text(GuardService.connected?"已为 "+enabledApps().size()+" 个应用开启规则，开机解锁后自动恢复。":"开启无障碍服务后，提醒与休息规则才会生效。",14);
   if(!GuardService.connected)ui.button(page,"快速开启保护",true,()->go("setup"));
+  else if(!GuardAlert.enabled(this))notificationOption();
   page=root;page=ui.card(root);text("今日监测总时长",14);
   liveText(()->{long total=0;for(AppCatalog.App app:enabledApps())total+=todayTime(app.packageName);return duration(total);},32);
   text("仅包含已开启规则应用的本地监测记录",13);page=root;
@@ -192,6 +246,7 @@ public class MainActivity extends Activity {
   text("1 · 开启实时服务"+(connected?" ✓":authorized?" · 等待连接":""),22);
   text(connected?"服务已连接，可以识别受管控应用并执行提醒与休息规则。":authorized?"系统开关已开启，正在等待服务连接。若长时间未连接，可在系统设置中重新开启服务。":"点击下方按钮，在系统页面开启 Unscroll，然后返回。最后的开关需要你亲自确认。",15);
   if(!connected)button(authorized?"查看服务设置":"前往开启",this::explainAccessibility);
+  if(connected)notificationOption();
   page=root;page=ui.card(root);text("2 · 选择应用并开启规则"+(count>0?" ✓":""),22);
   text(count>0?"已为 "+count+" 个应用开启规则。":"选择需要管理的 App，设置连续使用或每日总时长规则。",15);
   button(count>0?"调整应用规则":"选择要管理的应用",()->{tab="rules";render();});
@@ -292,6 +347,7 @@ public class MainActivity extends Activity {
     toggle.setOnCheckedChangeListener((view,checked)->{
      if(checked){try{getPackageManager().getPackageInfo(p,0);}catch(android.content.pm.PackageManager.NameNotFoundException e){toggle.setChecked(false);Toast.makeText(this,"应用已卸载，请刷新列表",Toast.LENGTH_SHORT).show();return;}}
      store.setEnabled(p,checked);
+     if(checked)promptForProtection();
      if(appCount!=null)appCount.setText(getString(R.string.app_counts,apps.size(),enabledApps().size()));
      if(enabledOnly&&!checked)renderApps();
     });
@@ -324,7 +380,7 @@ public class MainActivity extends Activity {
   TextView preview=ui.text(box,"",14);
   Runnable sync=()->{
    for(int i=0;i<5;i++){boolean active=i<3?continuous.isChecked():daily.isChecked();inputs[i].setEnabled(active);inputs[i].setAlpha(active?1f:0.45f);if(!active)inputs[i].setError(null);}
-   preview.setText(!enabled.isChecked()?"保存后管控保持关闭，规则会保留。":"保存后规则立即生效；降低上限可能在下次打开目标应用时触发休息或每日限制。");
+   preview.setText(!enabled.isChecked()?"保存后管控保持关闭，规则会保留。":!GuardService.connected?"实时服务连接后，规则才会生效。":"保存后规则立即生效；降低上限可能在下次打开目标应用时触发休息或每日限制。");
   };
   enabled.setOnCheckedChangeListener((v,c)->sync.run());continuous.setOnCheckedChangeListener((v,c)->sync.run());daily.setOnCheckedChangeListener((v,c)->sync.run());sync.run();
   ScrollView scroll=new ScrollView(this);scroll.addView(box);
@@ -340,7 +396,9 @@ public class MainActivity extends Activity {
     if(firstInvalid==null)for(int index:new int[]{0,3})if(inputs[index].isEnabled()&&values[index]>=values[index+1]){inputs[index].setError("提醒时间必须小于上限");if(firstInvalid==null)firstInvalid=inputs[index];}
     if(firstInvalid!=null){firstInvalid.requestFocus();return;}
     if(enabled.isChecked()){try{getPackageManager().getPackageInfo(p,0);}catch(android.content.pm.PackageManager.NameNotFoundException e){Toast.makeText(this,"应用已卸载，请刷新列表",Toast.LENGTH_SHORT).show();return;}}
-    int y=contentScroll.getScrollY();store.saveRules(p,values[0],values[1],values[2],lock.isChecked(),enabled.isChecked(),continuous.isChecked(),daily.isChecked(),values[3],values[4]);dialog.dismiss();render();contentScroll.post(()->contentScroll.scrollTo(0,y));Toast.makeText(this,"使用边界已保存",Toast.LENGTH_SHORT).show();
+    int y=contentScroll.getScrollY();store.saveRules(p,values[0],values[1],values[2],lock.isChecked(),enabled.isChecked(),continuous.isChecked(),daily.isChecked(),values[3],values[4]);dialog.dismiss();render();contentScroll.post(()->contentScroll.scrollTo(0,y));
+    Toast.makeText(this,enabled.isChecked()?"使用边界已保存":"规则已保存，请开启此应用管控后使用",Toast.LENGTH_SHORT).show();
+    if(enabled.isChecked())promptForProtection();
   }));dialog.show();
  }
  private Switch ruleSwitch(LinearLayout parent,String label,boolean checked){Switch toggle=new Switch(this);toggle.setText(label);toggle.setTextSize(16);toggle.setTextColor(ui.ink);toggle.setMinHeight(dp(56));toggle.setChecked(checked);parent.addView(toggle);return toggle;}
