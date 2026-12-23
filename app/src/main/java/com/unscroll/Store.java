@@ -98,14 +98,53 @@ public final class Store {
     public boolean continuous(String p) { return prefs.getBoolean(p + "continuousRule", prefs.contains(p + "stop")); }
     public boolean daily(String p) { return prefs.getBoolean(p + "dailyRule", false); }
 
+    static final String GLOBAL = "@global";
+    private static final Set<String> MESSAGING = new HashSet<>(java.util.Arrays.asList(
+            "com.tencent.mm", "com.tencent.mobileqq", "com.tencent.tim", "com.tencent.qqlite",
+            "com.tencent.wework", "com.alibaba.android.rimet", "com.ss.android.lark", "com.larksuite.suite",
+            "com.whatsapp", "com.whatsapp.w4b", "org.telegram.messenger", "org.telegram.messenger.web",
+            "org.thoughtcrime.securesms", "com.facebook.orca", "jp.naver.line.android",
+            "com.microsoft.teams", "com.Slack", "com.discord", "com.android.mms",
+            "com.google.android.apps.messaging", "com.samsung.android.messaging"));
+
+    boolean excluded(String p) {
+        return prefs.getBoolean("exclude:" + p, MESSAGING.contains(p));
+    }
+
+    static String globalKey(String p) { return GLOBAL + ":" + p + ":"; }
+
+    boolean takeGlobalReminder(String key, String day, long used, long limit) {
+        long remaining = limit - used;
+        long lead = Math.min(5 * UsagePolicy.MINUTE, limit / 2);
+        String marker = key + "warned" + day;
+        if (remaining <= 0 || remaining > lead || prefs.getLong(marker, 0) == limit) return false;
+        prefs.edit().putLong(marker, limit).apply();
+        return true;
+    }
+
+    long limit(String p, String day) {
+        return (p.startsWith(GLOBAL + ":") ? value(GLOBAL, "dailyStop", 120) : value(p, "dailyStop", 60)) * UsagePolicy.MINUTE
+                + prefs.getLong(p + "bonus" + day, 0);
+    }
+
+    void extend(String p, String day, long used) {
+        long bonus = Math.max(0, used - limit(p, day)) + 15 * UsagePolicy.MINUTE;
+        String key = p + "bonus" + day;
+        prefs.edit().putLong(key, prefs.getLong(key, 0) + bonus).apply();
+    }
+
     public UsagePolicy.Rules rules(String p) {
+        return rules(p, recentDays(1, new java.util.Date()).get(0));
+    }
+
+    UsagePolicy.Rules rules(String p, String day) {
         UsagePolicy.Rules r = new UsagePolicy.Rules();
         r.continuous = continuous(p); r.daily = daily(p);
         r.warn = value(p, "warn", 15) * UsagePolicy.MINUTE;
         r.stop = value(p, "stop", 20) * UsagePolicy.MINUTE;
         r.rest = value(p, "rest", 5) * UsagePolicy.MINUTE;
         r.dailyWarn = value(p, "dailyWarn", 45) * UsagePolicy.MINUTE;
-        r.dailyStop = value(p, "dailyStop", 60) * UsagePolicy.MINUTE;
+        r.dailyStop = limit(p, day);
         return r;
     }
 

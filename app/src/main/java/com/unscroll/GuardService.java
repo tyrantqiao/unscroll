@@ -86,6 +86,30 @@ public class GuardService extends AccessibilityService {
         return "";
     }
 
+    private boolean launchable;
+
+    private void extend(String p) {
+        if (!p.equals(currentPackage())) return;
+        String day = Store.recentDays(1, new Date()).get(0);
+        UsagePolicy policy = policies.get(p);
+        if (policy != null && store.enabled(p)) {
+            UsagePolicy.Rules rules = store.rules(p, day);
+            if (rules.daily && day.equals(policy.day) && policy.total >= rules.dailyStop)
+                store.extend(p, day, policy.total);
+            if (rules.continuous && (policy.session.blockedUntil > SystemClock.elapsedRealtime()
+                    || policy.continuousReached(rules))) {
+                policy.extendContinuous();
+                save(p, policy);
+            }
+        }
+        String key = Store.globalKey(p);
+        long total = store.prefs.getLong(key + "today" + day, 0);
+        if (overlayKind == UsagePolicy.Kind.GLOBAL_BLOCK && total >= store.limit(key, day))
+            store.extend(key, day, total);
+        removeOverlay();
+        last = SystemClock.elapsedRealtime();
+    }
+
     private void tick() {
         long now = SystemClock.elapsedRealtime();
         long delta = Math.min(1000, Math.max(0, now - last));
@@ -98,6 +122,16 @@ public class GuardService extends AccessibilityService {
         midnight.set(java.util.Calendar.SECOND, 0);
         midnight.set(java.util.Calendar.MILLISECOND, 0);
         long sinceMidnight = Math.max(0, System.currentTimeMillis() - midnight.getTimeInMillis());
+        if (!foreground.equals(previous)) {
+            launchable = !foreground.isEmpty() && !protectedApps.contains(foreground)
+                    && getPackageManager().getLaunchIntentForPackage(foreground) != null;
+        }
+        boolean global = launchable && store.daily(Store.GLOBAL) && !store.excluded(foreground);
+        String keyForApp = Store.globalKey(foreground);
+        String globalKey = keyForApp + "today" + day;
+        long total = store.prefs.getLong(globalKey, 0);
+        long limit = store.limit(keyForApp, day);
+        long increment = foreground.equals(previous) ? Math.min(delta, sinceMidnight) : 0;
         boolean needsBlock = false;
         for (String p : store.configuredPackages()) {
             UsagePolicy policy = policies.get(p);
@@ -110,9 +144,9 @@ public class GuardService extends AccessibilityService {
                 store.prefs.edit().putBoolean(p + "lockDone", false).apply();
                 continue;
             }
-            UsagePolicy.Rules rules = store.rules(p);
+            UsagePolicy.Rules rules = store.rules(p, day);
             boolean active = p.equals(foreground);
-            long elapsed = active && p.equals(previous) ? delta : 0;
+            long elapsed = active && p.equals(previous) && !(global && total >= limit) ? delta : 0;
 
             if (!active && policy.session.used > 0) store.prefs.edit().putLong(p + "lastSession", policy.session.used).apply();
             UsagePolicy.Result result = policy.advance(now, elapsed, Math.min(elapsed, sinceMidnight), active, rules);
@@ -124,6 +158,11 @@ public class GuardService extends AccessibilityService {
                 String key = p + "today" + yesterday;
                 store.prefs.edit().putLong(key, store.prefs.getLong(key, 0) + oldDayTime).apply();
 
+            }
+            if (active) increment = Math.min(increment, result.counted);
+            if (global && active && total + increment >= limit) {
+                save(p, policy);
+                continue;
             }
             if (result.blocked()) {
                 needsBlock = true;
@@ -152,8 +191,25 @@ public class GuardService extends AccessibilityService {
             if (policy.session.blockedUntil == 0) store.prefs.edit().putBoolean(p + "lockDone", false).apply();
             save(p, policy);
         }
+        if (global) {
+            if (total < limit && increment > 0) {
+                total += increment;
+                store.prefs.edit().putLong(globalKey, total).apply();
+            }
+            if (total >= limit) {
+                needsBlock = true;
+                if (overlay == null || !foreground.equals(overlayPackage)
+                        || overlayKind != UsagePolicy.Kind.GLOBAL_BLOCK)
+                    showOverlay(foreground, new UsagePolicy.Result(UsagePolicy.Kind.GLOBAL_BLOCK, 0, 0));
+            } else if (!needsBlock && (overlay == null || !foreground.equals(overlayPackage))
+                    && store.takeGlobalReminder(keyForApp, day, total, limit)) {
+                showOverlay(foreground, new UsagePolicy.Result(UsagePolicy.Kind.GLOBAL_REMINDER, 0, 0));
+                remindUntil = now + 8000;
+                if (countdown != null) countdown.setText("本应用今日还可使用约 " + ((limit - total + 999) / 1000) + " 秒");
+            }
+        }
         if (overlay != null) {
-            if (blocking ? !needsBlock : !overlayPackage.equals(foreground) || !store.enabled(overlayPackage)) {
+            if (blocking ? !needsBlock : !overlayPackage.equals(foreground) || (overlayKind == UsagePolicy.Kind.GLOBAL_REMINDER ? !global : !store.enabled(overlayPackage))) {
                 removeOverlay();
             } else if (!blocking) {
                 long remaining = remindUntil - now;
@@ -226,6 +282,8 @@ public class GuardService extends AccessibilityService {
         String duration = minutes < 60 ? minutes + " 分钟"
                 : minutes / 60 + " 小时" + (minutes % 60 == 0 ? "" : " " + minutes % 60 + " 分钟");
         ui.text(panel, small || timed ? "已连续使用 " + duration
+                : result.kind == UsagePolicy.Kind.GLOBAL_BLOCK ? "本应用今日额度已用完"
+                : result.kind == UsagePolicy.Kind.GLOBAL_REMINDER ? "即将达到全局设置的上限"
                 : result.kind == UsagePolicy.Kind.DAILY_BLOCK ? "今日使用已达上限"
                 : blocking ? "连续使用已达上限"
                 : result.kind == UsagePolicy.Kind.DAILY_REMINDER ? "今日累计接近上限"
@@ -245,7 +303,11 @@ public class GuardService extends AccessibilityService {
             countdown = ui.text(panel, blocking ? "休息一会儿，再决定要不要继续。"
                     : "即将到达你设定的使用上限。", 15);
             ui.button(panel, "返回桌面", true, this::leaveApp);
-            if (!blocking) {
+            if (blocking) {
+                if (result.kind == UsagePolicy.Kind.GLOBAL_BLOCK)
+                    countdown.setText("明日恢复。延长仅对本应用生效。");
+                ui.button(panel, "延长 15 分钟", false, () -> extend(p));
+            } else {
                 ui.button(panel,"继续使用",false,this::removeOverlay);
             }
             ui.button(panel,"调整使用边界",false,() -> { removeOverlay(); startActivity(new Intent(this, MainActivity.class)

@@ -86,7 +86,7 @@ public class MainActivity extends Activity {
  }
  private void liveProgress(String p,boolean daily){
   ProgressBar bar=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);bar.setMax(1000);ui.tint(bar);page.addView(bar);
-  Runnable update=()->{long used=daily?todayTime(p):store.prefs.getLong(p+"used",0);long limit=store.value(p,daily?"dailyStop":"stop",daily?60:20)*UsagePolicy.MINUTE;bar.setProgress((int)Math.min(1000,used*1000.0/Math.max(1,limit)));};update.run();liveUpdates.add(update);
+  Runnable update=()->{long used=daily?todayTime(p):store.prefs.getLong(p+"used",0);long limit=daily?store.limit(p,today()):store.value(p,"stop",20)*UsagePolicy.MINUTE;bar.setProgress((int)Math.min(1000,used*1000.0/Math.max(1,limit)));};update.run();liveUpdates.add(update);
  }
  private void render(){
   liveUpdates.clear();refreshUpdateCard=null;renderedConnected=GuardService.connected;renderedAuthorized=accessibilityEnabled();renderedDate=today();
@@ -115,6 +115,7 @@ public class MainActivity extends Activity {
   }else if(tab.equals("setup")){renderSetup();
   }else if(tab.equals("stats")){renderStats();
   }  else{ text("设置",28);text("让保护按你的方式运行。",15);LinearLayout root=page;page=ui.card(root);text("服务与权限",20);text(GuardService.connected?"实时服务已连接":"实时服务未连接",16);
+   button("全局应用时长",this::editGlobal);
    button("快速开启引导",()->{tab="setup";render();});
    text("当前提醒、中断与统计不依赖使用情况访问，无需额外授权。",14);
    button("开启实时提醒与中断",this::explainAccessibility);
@@ -198,6 +199,51 @@ public class MainActivity extends Activity {
    Toast.makeText(this, "未找到可打开下载链接的应用。", Toast.LENGTH_SHORT).show();
   }
  }
+ private void editGlobal(){
+  LinearLayout box=ui.column();
+  box.setPadding(dp(20),dp(12),dp(20),dp(16));
+  Switch enabled=ruleSwitch(box,"启用全局每日限额",store.daily(Store.GLOBAL));
+  ui.text(box,"每个可从桌面启动的普通应用独立计时，无需单独开启管控。系统保护应用和豁免应用不计入。",14);
+  ui.text(box,"每个应用每日上限（1–1440 分钟）",15);
+  EditText minutes=new EditText(this);
+  minutes.setContentDescription("全局每日上限（分钟）");
+  minutes.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+  minutes.setText(String.valueOf(store.value(Store.GLOBAL,"dailyStop",120)));
+  box.addView(minutes);
+  ui.text(box,"剩余 5 分钟时提醒，上限不足 10 分钟时用到一半提醒。常见聊天应用默认豁免。豁免仅影响全局计时，单应用规则仍生效。每天零点重置，延长时间仅当天有效。",14);
+  List<AppCatalog.App> choices=new ArrayList<>();
+  for(AppCatalog.App app:apps)if(app.controllable)choices.add(app);
+  String[] labels=new String[choices.size()];
+  boolean[] excluded=new boolean[choices.size()];
+  for(int i=0;i<choices.size();i++){
+   AppCatalog.App app=choices.get(i);
+   labels[i]=app.name+"\n"+app.packageName;
+   excluded[i]=store.excluded(app.packageName);
+  }
+  ui.button(box,"管理豁免应用",false,()->{
+   boolean[] draft=excluded.clone();
+   new AlertDialog.Builder(this).setTitle("勾选不计时的应用")
+    .setMultiChoiceItems(labels,draft,(d,i,checked)->draft[i]=checked)
+    .setPositiveButton("确定",(d,i)->System.arraycopy(draft,0,excluded,0,draft.length))
+    .setNegativeButton("取消",null).show();
+  });
+  ScrollView scroll=new ScrollView(this);scroll.addView(box);
+  AlertDialog dialog=new AlertDialog.Builder(this).setTitle("全局应用时长").setView(scroll)
+   .setPositiveButton("保存",null).setNegativeButton("取消",null).create();
+  dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+   int limit=0;
+   try{limit=Integer.parseInt(minutes.getText().toString());}catch(NumberFormatException ignored){}
+   if(limit<1||limit>1440){minutes.setError("请输入 1–1440 的整数");return;}
+   SharedPreferences.Editor editor=store.prefs.edit().putBoolean(Store.GLOBAL+"dailyRule",enabled.isChecked())
+     .putInt(Store.GLOBAL+"dailyStop",limit);
+   for(int i=0;i<choices.size();i++){
+    String p=choices.get(i).packageName;
+    if(excluded[i]!=store.excluded(p))editor.putBoolean("exclude:"+p,excluded[i]);
+   }
+   editor.apply();dialog.dismiss();render();
+  }));
+  dialog.show();
+ }
  private void renderToday(){
   text("UNSCROLL  /  "+new java.text.SimpleDateFormat("M月d日 EEEE",Locale.CHINA).format(new Date()),13);
   text("今天，留一点空白。",28);
@@ -206,7 +252,25 @@ public class MainActivity extends Activity {
   text(GuardService.connected?"已为 "+enabledApps().size()+" 个应用开启规则，开机解锁后自动恢复。":"开启无障碍服务后，提醒与休息规则才会生效。",14);
   if(!GuardService.connected)ui.button(page,"快速开启保护",true,()->go("setup"));
   else if(!GuardAlert.enabled(this))notificationOption();
-  page=root;page=ui.card(root);text("今日监测总时长",14);
+  page=ui.card(root);text("全局应用时长",18);
+  if(store.daily(Store.GLOBAL)){
+   text("每个应用每天 "+store.value(Store.GLOBAL,"dailyStop",120)+" 分钟",22);
+   text("各自计时，延长仅对当前应用生效。",14);
+   button("查看各应用剩余时间",()->{
+    String day=today();
+    List<String> rows=new ArrayList<>();
+    for(AppCatalog.App app:apps){
+     if(!app.controllable||store.excluded(app.packageName))continue;
+     String key=Store.globalKey(app.packageName);
+     long used=store.prefs.getLong(key+"today"+day,0);
+     rows.add(app.name+"\n已用 "+duration(used)+" · 剩余 "+duration(store.limit(key,day)-used));
+    }
+    new AlertDialog.Builder(this).setTitle("今日全局规则 · 各应用独立计时")
+      .setItems(rows.toArray(new String[0]),null).setPositiveButton("关闭",null).show();
+   });
+  }else text("尚未开启 · 微信、QQ 等默认不计时",14);
+  button("设置全局时长与豁免",this::editGlobal);
+  page=ui.card(root);text("单独管控应用总时长",14);
   liveText(()->{long total=0;for(AppCatalog.App app:enabledApps())total+=todayTime(app.packageName);return duration(total);},32);
   text("仅包含已开启规则应用的本地监测记录",13);page=root;
   text("我的应用",22);
@@ -216,7 +280,7 @@ public class MainActivity extends Activity {
   for(AppCatalog.App app:enabledApps()){
    String p=app.packageName;page=ui.card(root);appHeading(app,page);
    liveText(()->"今日累计  "+duration(todayTime(p)),22);
-   if(store.daily(p)){liveProgress(p,true);liveText(()->{long left=store.value(p,"dailyStop",60)*UsagePolicy.MINUTE-todayTime(p);return left<=0?"今日已达上限 · 次日恢复":"距离每日上限还有 "+duration(left);},14);}
+   if(store.daily(p)){liveProgress(p,true);liveText(()->{long left=store.limit(p,today())-todayTime(p);return left<=0?"今日已达上限 · 次日恢复":"距离每日上限还有 "+duration(left);},14);}
    if(store.continuous(p)){liveText(()->"本轮连续  "+duration(store.prefs.getLong(p+"used",0)),16);liveProgress(p,false);
     liveText(()->{long blocked=store.prefs.getLong(p+"blocked",0)-SystemClock.elapsedRealtime();return blocked>0?"休息中 · 剩余 "+duration(blocked):store.continuous(p)?"连续使用上限 "+store.value(p,"stop",20)+" 分钟 · 休息 "+store.value(p,"rest",5)+" 分钟":"连续使用提醒 · 30 分钟 / 1 小时 / 3 小时";},14);}
    liveText(()->"最近一轮  "+duration(store.prefs.getLong(p+"lastSession",0)),13);
@@ -307,7 +371,7 @@ public class MainActivity extends Activity {
     ProgressBar share=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);share.setMax(1000);share.setProgress(total==0?0:(int)(value*1000.0/total));share.setContentDescription(app.name+" 用量占比");ui.tint(share);page.addView(share);
     long todayTime=store.monitoredTime(p,java.util.Collections.singletonList(today));
     if(store.daily(p)){
-     long limit=store.value(p,"dailyStop",60)*UsagePolicy.MINUTE;
+     long limit=store.limit(p,today());
      text("今日每日上限："+duration(todayTime)+" / "+store.value(p,"dailyStop",60)+" 分钟"+(todayTime>=limit?" · 已达上限":" · 剩余 "+duration(limit-todayTime)),14);
      ProgressBar progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);progress.setMax(1000);progress.setProgress(limit<=0?0:(int)Math.min(1000,todayTime*1000.0/limit));progress.setContentDescription(app.name+" 今日上限进度");ui.tint(progress);page.addView(progress);
     }else text("每日总时长规则未开启",14);

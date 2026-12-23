@@ -7,6 +7,16 @@ public final class UsagePolicy {
     public long total;
     public boolean dailyWarned;
     private int reminderStage;
+    private long extendedStop;
+
+    boolean continuousReached(Rules rules) {
+        return session.used >= (extendedStop > 0 ? extendedStop : rules.stop);
+    }
+
+    void extendContinuous() {
+        session.blockedUntil = 0;
+        extendedStop = session.used + 15 * MINUTE;
+    }
     public String day = "";
 
     public static final class Rules {
@@ -14,7 +24,7 @@ public final class UsagePolicy {
         public long warn = 15 * MINUTE, stop = 20 * MINUTE, rest = 5 * MINUTE;
         public long dailyWarn = 45 * MINUTE, dailyStop = 60 * MINUTE;
     }
-    public enum Kind { NONE, USE_NOTICE, USE_COUNTDOWN, USE_EXIT, CONTINUOUS_REMINDER, DAILY_REMINDER, CONTINUOUS_BLOCK, DAILY_BLOCK }
+    public enum Kind { NONE, USE_NOTICE, USE_COUNTDOWN, USE_EXIT, CONTINUOUS_REMINDER, DAILY_REMINDER, CONTINUOUS_BLOCK, DAILY_BLOCK, GLOBAL_REMINDER, GLOBAL_BLOCK }
     public static final class Result {
         public final Kind kind;
         public final int minutes;
@@ -22,7 +32,7 @@ public final class UsagePolicy {
         Result(Kind kind, int minutes, long counted) {
             this.kind = kind; this.minutes = minutes; this.counted = counted;
         }
-        public boolean blocked() {return kind == Kind.CONTINUOUS_BLOCK || kind == Kind.DAILY_BLOCK;}
+        public boolean blocked() {return kind == Kind.GLOBAL_BLOCK || kind == Kind.CONTINUOUS_BLOCK || kind == Kind.DAILY_BLOCK;}
     }
 
     public void day(String next, long storedTotal, boolean storedWarned) {
@@ -54,7 +64,7 @@ public final class UsagePolicy {
         if (dailyReminder) dailyWarned = true;
         if (continuousReminder) session.warned = true;
         if (rules.daily && total >= rules.dailyStop) return new Result(Kind.DAILY_BLOCK, 0, counted);
-        if (rules.continuous && session.used >= rules.stop) {
+        if (rules.continuous && continuousReached(rules)) {
             session.blockedUntil = now + rules.rest;
             return new Result(Kind.CONTINUOUS_BLOCK, 0, counted);
         }
@@ -73,6 +83,7 @@ public final class UsagePolicy {
     }
 
     public void resetContinuous() {
+        extendedStop = 0;
         session.used = 0; session.warned = false; session.awaySince = -1; reminderStage = 0;
     }
 }

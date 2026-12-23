@@ -10,6 +10,41 @@ import java.util.HashSet;
 import java.util.Map;
 
 public class StoreTest {
+    @Test public void globalBudgetAndExtensionsAreScoped() {
+        Memory memory = new Memory();
+        Store store = memory.open();
+        assertFalse(store.daily(Store.GLOBAL));
+        assertTrue(store.excluded("com.tencent.mm"));
+        assertTrue(store.excluded("com.tencent.mobileqq"));
+        assertFalse(store.excluded("example.video"));
+        store.prefs.edit().putBoolean("exclude:com.tencent.mm", false).apply();
+        String video = Store.globalKey("example.video");
+        long limit = store.limit(video, "today");
+        assertEquals(120 * UsagePolicy.MINUTE, limit);
+        assertFalse(store.takeGlobalReminder(video, "today", limit - 300001, limit));
+        assertTrue(store.takeGlobalReminder(video, "today", limit - 300000, limit));
+        store.extend(video, "today", limit);
+        store = memory.open();
+        assertFalse(store.excluded("com.tencent.mm"));
+        assertEquals(limit + 900000, store.limit(video, "today"));
+        assertEquals(limit, store.limit(video, "tomorrow"));
+        String other = Store.globalKey("example.other");
+        assertEquals(limit, store.limit(other, "today"));
+        assertFalse(store.takeGlobalReminder(video, "today", limit - 1, limit));
+        assertTrue(store.takeGlobalReminder(other, "today", limit - 1, limit));
+        assertTrue(store.takeGlobalReminder(video, "today", limit + 600000, limit + 900000));
+        assertEquals(3600000, store.rules("example.video", "today").dailyStop);
+    }
+
+    @Test public void continuousExtensionExpiresAfterFifteenMinutes() {
+        UsagePolicy policy = new UsagePolicy();
+        UsagePolicy.Rules rules = new UsagePolicy.Rules();
+        assertTrue(policy.advance(0, rules.stop, true, rules).blocked());
+        policy.extendContinuous();
+        assertFalse(policy.advance(899999, 899999, true, rules).blocked());
+        assertTrue(policy.advance(900000, 1, true, rules).blocked());
+    }
+
     private static final class Memory {
         final Map<String, Object> data = new HashMap<>();
         final SharedPreferences prefs = (SharedPreferences) Proxy.newProxyInstance(
